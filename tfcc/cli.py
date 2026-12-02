@@ -16,7 +16,7 @@ from .library import Library
 from .model import Document
 from .pipeline import PRESETS, clean_document
 from .polish import NullModel, PolishRejected, polish_document
-from .sources import files, web, youtube
+from .sources import article, files, web, youtube
 from .web_access import HttpCache, PermanentError, Robots, TransientError
 
 DEFAULT_LIBRARY = Path.home() / ".tfcc" / "library.db"
@@ -34,7 +34,7 @@ def load_source(source: str, cache_dir: Path | None = None, *, opener=None) -> D
         if not Robots(**({"opener": opener} if opener else {})).allowed(source):
             raise PermanentError("blocked by robots.txt")
         body, _ = cache.get(source)
-        return web.parse_html(body.decode("utf-8", "replace"), url=source)
+        return article.extract_article(body.decode("utf-8", "replace"), url=source)
     return files.load_file(source)
 
 

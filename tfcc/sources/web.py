@@ -2,8 +2,8 @@
 
 Extracts the main article text from HTML. If the page has an <article> or <main>
 element with enough text, only that is used. Otherwise the body is used, minus
-navigation, scripts and forms. For higher-accuracy extraction on messy pages,
-install trafilatura and use from_trafilatura() (not tested in this build).
+navigation, scripts and forms. Use tfcc.sources.article.extract_article() to try
+trafilatura first and fall back to this parser.
 """
 
 from __future__ import annotations
@@ -148,15 +148,3 @@ def _host(url: str) -> str:
 def _iso_date(value: str) -> str:
     m = re.match(r"(\d{4})-(\d{2})-(\d{2})", value or "")
     return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else ""
-
-
-def from_trafilatura(html: str, url: str = "") -> Document:  # pragma: no cover - needs trafilatura
-    import trafilatura  # type: ignore
-
-    md = trafilatura.extract(html, url=url, output_format="markdown") or ""
-    blocks = [Block(kind="paragraph", text=p.strip()) for p in md.split("\n\n") if p.strip()]
-    if not blocks:
-        raise ExtractionError("trafilatura found no article text")
-    return Document(source_url=url, source_type="web", blocks=blocks,
-                    raw_hash=content_hash("\n".join(b.text for b in blocks)),
-                    retrieved=date.today().isoformat())

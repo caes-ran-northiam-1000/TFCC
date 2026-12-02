@@ -6,7 +6,7 @@ collect it into a searchable library or a batch corpus.
 ## Quick start
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py"      # 152 tests, no network, no Qt
+python -m unittest discover -s tests -p "test_*.py"      # 164 tests, no network, no Qt
 
 python -m tfcc clean lecture.srt --format md             # clean a local file
 python -m tfcc fetch "https://youtu.be/ID" --library lib.db --tag history
@@ -24,7 +24,7 @@ The default library is `~/.tfcc/library.db`. Importing the 1.x history:
 |---|---|
 | `tfcc/model.py` | `Block` and `Document`: text plus provenance (source, dates, licence, transcript type, history). |
 | `tfcc/pipeline.py` | Cleaning stages, presets, dedupe, sentence splitting, word-retention check. |
-| `tfcc/sources/` | `youtube.py`, `web.py` (standard-library article parser), `files.py` (txt, md, srt, vtt, html, docx, pdf). |
+| `tfcc/sources/` | `youtube.py`; `article.py` (extraction chain: trafilatura, then stdlib, then readability); `web.py` (stdlib parser); `files.py` (txt, md, srt, vtt, html, docx, pdf). |
 | `tfcc/library.py` | SQLite store: dedupe by content, full-text search, tags, collections, legacy import. |
 | `tfcc/render.py` | Markdown with front matter, timestamp footnotes, TOC, citation; plain text; stable filenames. |
 | `tfcc/citations.py` | APA, MLA, Chicago; BibTeX, RIS, CSL-JSON; missing fields flagged, not guessed. |
@@ -47,10 +47,10 @@ You didn't answer the five questions, so these are defaults:
 
 ## What was tested here, and what wasn't
 
-Tested (152 tests, all passing on Linux, Python 3.12):
+Tested (164 tests, all passing on Linux, Python 3.12):
 - Cleaning, presets, dedupe, speakers, timing, golden outputs for the sample and SRT/VTT fixtures.
 - Library: dedupe, search, tags, collections, delete, legacy import, concurrent writes.
-- Sources: YouTube with fake transcript and metadata APIs; web with fake HTTP (cache, robots, paywall, boilerplate); SRT, VTT, Markdown, plain text, docx.
+- Sources: YouTube with fake transcript and metadata APIs; web with fake HTTP (cache, robots, paywall, boilerplate); a messy saved page through the stdlib parser; the extraction chain with fake trafilatura (success, empty, error, missing) and missing readability; SRT, VTT, Markdown, plain text, docx.
 - Citations: APA, MLA and Chicago output, BibTeX, RIS and CSL-JSON, and missing-field flags.
 - Batch: failures don't stop the batch, retries and backoff, resume, rate limits, zip export.
 - Polish: the guard rejects invented or paraphrased text.
@@ -61,7 +61,8 @@ Tested (152 tests, all passing on Linux, Python 3.12):
 - **youtube-transcript-api versions.** The code uses the documented shape. Check it against the version you install.
 - **Qt app.** PySide6 is not installed here, so the app has only static checks. Phase 7 (the UI upgrades) is not started.
 - **Optional libraries.** trafilatura (`from_trafilatura`), pysbd (`split_sentences`) and pymupdf4llm (`parse_pdf`) are wired in but have not been run.
-- **Stdlib article extraction** is simpler than trafilatura and will miss content on messy pages. Install trafilatura for better results.
+- **Article extraction order:** trafilatura, then the stdlib parser, then readability-lxml. The extractor used is recorded in each document's history. Install trafilatura (`pip install trafilatura`) for best results.
+- **trafilatura and readability were not run here.** The package index was unreachable, so the adapter is written against their documented APIs and tested with a fake module. Run `python -m tfcc fetch <an article URL>` once with trafilatura installed and check the output. The tested fallback path is the stdlib parser.
 
 ## Known limits
 

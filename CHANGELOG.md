@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.1.0
+
+- Article extraction chain in `tfcc/sources/article.py`: trafilatura, then the stdlib parser, then readability-lxml. Each attempt is recorded in the document history.
+- Trafilatura adapter keeps metadata (title, author, date, site) and Markdown structure (headings, lists, quotes). Written against its documented API; not run in this build.
+- Removed the incomplete `from_trafilatura` stub from `web.py`.
+- Messy-page fixture (`golden/fixtures/messy_article.html`) and chain tests.
+- The CLI's web path now uses the chain.
+
 ## 2.0.0
 
 Phases 0 to 6, 8 and 9 of the studio plan, plus the review fixes from 1.x.
