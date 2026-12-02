@@ -11,7 +11,9 @@ import re
 import sys
 from pathlib import Path
 
-from . import citations, corpus, render
+import urllib.parse
+
+from . import citations, corpus, registry, render
 from .library import Library
 from .model import Document
 from .pipeline import PRESETS, clean_document
@@ -21,21 +23,70 @@ from .web_access import HttpCache, PermanentError, Robots, TransientError
 
 DEFAULT_LIBRARY = Path.home() / ".tfcc" / "library.db"
 YOUTUBE_RE = re.compile(r"(?:youtube\.com/|youtu\.be/)|^[\w-]{11}$")
+VIDEO_HOSTS = {"vimeo.com", "dailymotion.com", "bilibili.com", "www.bilibili.com", "twitch.tv"}
+
+
+def _is_youtube(text: str) -> bool:
+    return bool(YOUTUBE_RE.search(text))
+
+
+def _is_video_host(text: str) -> bool:
+    host = urllib.parse.urlsplit(text).hostname or ""
+    return text.startswith(("http://", "https://")) and host in VIDEO_HOSTS
+
+
+def _is_web(text: str) -> bool:
+    return text.startswith(("http://", "https://"))
+
+
+def _is_file(text: str) -> bool:
+    return Path(text).exists()
+
+
+def _load_youtube(text: str, opener=None) -> Document:
+    video_id = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})", text)
+    return youtube.fetch(video_id.group(1) if video_id else text.strip())
+
+
+def _load_video_host(text: str, opener=None) -> Document:
+    from .sources import ytdlp
+
+    return ytdlp.fetch(text)
+
+
+def _load_web(text: str, opener=None, cache_dir: Path | None = None) -> Document:
+    cache = HttpCache(cache_dir or Path.home() / ".tfcc" / "http", **({"opener": opener} if opener else {}))
+    if not Robots(**({"opener": opener} if opener else {})).allowed(text):
+        raise PermanentError("blocked by robots.txt")
+    body, _ = cache.get(text)
+    return article.extract_article(body.decode("utf-8", "replace"), url=text)
+
+
+def _load_file(text: str, opener=None) -> Document:
+    return files.load_file(text)
+
+
+def _register_builtins() -> None:
+    registry.reset()
+    registry.register("youtube", _is_youtube, _load_youtube, first=True)
+    registry.register("video-host", _is_video_host, _load_video_host)
+    registry.register("web", _is_web, _load_web)
+    registry.register("file", _is_file, _load_file)
+
+
+_register_builtins()
 
 
 def load_source(source: str, cache_dir: Path | None = None, *, opener=None) -> Document:
-    """A YouTube link or ID, a web URL, or a local file. Returns a raw Document."""
-    if YOUTUBE_RE.search(source):
-        video_id = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})", source)
-        vid = video_id.group(1) if video_id else source.strip()
-        return youtube.fetch(vid)
-    if source.startswith(("http://", "https://")):
-        cache = HttpCache(cache_dir or Path.home() / ".tfcc" / "http", **({"opener": opener} if opener else {}))
-        if not Robots(**({"opener": opener} if opener else {})).allowed(source):
-            raise PermanentError("blocked by robots.txt")
-        body, _ = cache.get(source)
-        return article.extract_article(body.decode("utf-8", "replace"), url=source)
-    return files.load_file(source)
+    """Route the input to the first registered source that accepts it. Returns a raw Document."""
+    src = registry.resolve(source)
+    if src is None:
+        raise files.UnsupportedFormat(f"don't know how to read {source!r}")
+    if src.name == "web":
+        return _load_web(source, opener=opener, cache_dir=cache_dir)
+    if src.name == "youtube":
+        return _load_youtube(source, opener=opener)
+    return src.load(source)
 
 
 def _open_library(path: str | None) -> Library:
@@ -169,6 +220,232 @@ def cmd_library(args) -> int:
     return 0
 
 
+
+# ---------------------------------------------------------------------------
+# Additional commands
+# ---------------------------------------------------------------------------
+from . import config as cfg_mod, corpus_tools, diffview, exporters, quality, similarity, validate  # noqa: E402
+from .models import OllamaModel  # noqa: E402
+from .polish import polish_document as _polish  # noqa: E402
+
+
+def _lib_docs(lib: Library, tag: str | None = None) -> list[Document]:
+    return [lib.get(row["id"]) for row in lib.list(tag=tag)]
+
+
+def cmd_config(args) -> int:
+    if args.action == "example":
+        sys.stdout.write(cfg_mod.example())
+        return 0
+    try:
+        settings = cfg_mod.load(args.file)
+    except cfg_mod.ConfigError as exc:
+        return _fail(str(exc))
+    for key in sorted(settings):
+        print(f"{key} = {settings[key]!r}")
+    return 0
+
+
+def cmd_stats(args) -> int:
+    lib = _open_library(args.library)
+    stats = corpus_tools.corpus_stats(_lib_docs(lib, args.tag))
+    lib.close()
+    for k, v in stats.items():
+        print(f"{k}: {v}")
+    return 0
+
+
+def cmd_terms(args) -> int:
+    lib = _open_library(args.library)
+    for term, count in corpus_tools.term_frequencies(_lib_docs(lib, args.tag), top=args.top):
+        print(f"{count:6d}  {term}")
+    lib.close()
+    return 0
+
+
+def cmd_kwic(args) -> int:
+    lib = _open_library(args.library)
+    rows = corpus_tools.kwic(_lib_docs(lib, args.tag), args.term, width=args.width)
+    lib.close()
+    for r in rows:
+        print(f"{r['title'][:24]:24}  …{r['left']:>{args.width}}  [{r['match']}]  {r['right']}…")
+    print(f"{len(rows)} occurrence(s)", file=sys.stderr)
+    return 0
+
+
+def cmd_dupes(args) -> int:
+    lib = _open_library(args.library)
+    docs = _lib_docs(lib)
+    titles = {d.id: d.title or d.id for d in docs}
+    lib.close()
+    pairs = similarity.near_duplicates(docs, threshold=args.threshold, k=args.shingle)
+    if not pairs:
+        print("no near-duplicates above the threshold")
+    for a, b, score in pairs:
+        print(f"{score:.3f}  {a}  {titles[a][:40]}  <->  {b}  {titles[b][:40]}")
+    return 0
+
+
+def cmd_diff(args) -> int:
+    doc = files.load_file(args.file)
+    raw = doc.text
+    clean_document(doc, preset=args.preset)
+    cleaned = doc.text
+    if args.html:
+        Path(args.html).write_text(diffview.to_html(raw, cleaned), encoding="utf-8")
+        print(f"wrote {args.html}")
+    else:
+        sys.stdout.write(diffview.to_text(raw, cleaned))
+    print(json.dumps(diffview.summary(raw, cleaned)), file=sys.stderr)
+    return 0
+
+
+def cmd_quality(args) -> int:
+    if args.file:
+        doc = files.load_file(args.file)
+        clean_document(doc, preset=args.preset)
+    else:
+        lib = _open_library(args.library)
+        try:
+            doc = lib.get(args.id)
+        except KeyError:
+            lib.close()
+            return _fail(f"no document with id {args.id}")
+        lib.close()
+    sys.stdout.write(quality.to_text(quality.assess(doc)))
+    return 0
+
+
+def cmd_convert(args) -> int:
+    lib = _open_library(args.library)
+    try:
+        doc = lib.get(args.id)
+    except KeyError:
+        lib.close()
+        return _fail(f"no document with id {args.id}")
+    lib.close()
+    if args.format in ("epub", "docx"):
+        if not args.out:
+            return _fail("epub and docx need --out FILE")
+        (exporters.to_epub if args.format == "epub" else exporters.to_docx)(doc, args.out)
+        print(f"wrote {args.out}")
+        return 0
+    if args.format == "jsonl":
+        _emit(corpus_tools.to_jsonl([doc]), args.out)
+        return 0
+    text = render.render_markdown(doc, citation_style=args.style) if args.format == "md" \
+        else render.render_text(doc, citation_style=args.style)
+    _emit(text, args.out)
+    return 0
+
+
+def cmd_polish(args) -> int:
+    settings = cfg_mod.load(args.config)
+    lib = _open_library(args.library)
+    try:
+        doc = lib.get(args.id)
+    except KeyError:
+        lib.close()
+        return _fail(f"no document with id {args.id}")
+    try:
+        model = OllamaModel(args.model or settings["ollama_model"], settings["ollama_url"],
+                            allow_remote=settings["allow_remote_models"])
+    except Exception as exc:  # RemoteModelRefused and similar
+        lib.close()
+        return _fail(str(exc))
+    try:
+        polished = _polish(doc, model, threshold=args.threshold or settings["polish_threshold"])
+    except PolishRejected as exc:
+        lib.close()
+        return _fail(f"polish rejected: {exc}")
+    except Exception as exc:  # network or model errors
+        lib.close()
+        return _fail(f"polish failed: {exc}")
+    lib.update(polished)
+    lib.close()
+    print(f"polished {args.id} with {model.name}")
+    return 0
+
+
+def cmd_validate(args) -> int:
+    problems = validate.check_markdown(Path(args.file).read_text(encoding="utf-8"))
+    if not problems:
+        print("ok")
+        return 0
+    for p in problems:
+        print(f"! {p}")
+    return 2
+
+
+def cmd_audio(args) -> int:
+    from .sources import audio
+
+    try:
+        doc = audio.transcribe(args.file, model_size=args.model, language=args.language)
+    except ImportError:
+        return _fail("audio needs: pip install faster-whisper")
+    clean_document(doc, preset=args.preset)
+    lib = _open_library(args.library)
+    doc_id, new = lib.add(doc)
+    lib.close()
+    print(f"{'saved' if new else 'already in library'}: {doc_id}")
+    return 0
+
+
+def add_extra_parsers(sub) -> None:
+    c = sub.add_parser("config", help="show settings or print an example config file")
+    c.add_argument("action", choices=["show", "example"], nargs="?", default="show")
+    c.add_argument("--file")
+    c.set_defaults(func=cmd_config)
+
+    st = sub.add_parser("stats", help="corpus statistics for the library")
+    st.add_argument("--library"); st.add_argument("--tag")
+    st.set_defaults(func=cmd_stats)
+
+    tm = sub.add_parser("terms", help="most frequent non-stopwords")
+    tm.add_argument("--library"); tm.add_argument("--tag"); tm.add_argument("--top", type=int, default=30)
+    tm.set_defaults(func=cmd_terms)
+
+    k = sub.add_parser("kwic", help="keyword in context across the library")
+    k.add_argument("term"); k.add_argument("--library"); k.add_argument("--tag")
+    k.add_argument("--width", type=int, default=40)
+    k.set_defaults(func=cmd_kwic)
+
+    d = sub.add_parser("dupes", help="near-duplicate documents in the library")
+    d.add_argument("--library"); d.add_argument("--threshold", type=float, default=0.6)
+    d.add_argument("--shingle", type=int, default=5)
+    d.set_defaults(func=cmd_dupes)
+
+    df = sub.add_parser("diff", help="show what cleaning removed from a file")
+    df.add_argument("file"); df.add_argument("--preset", choices=sorted(PRESETS), default="default")
+    df.add_argument("--html", help="write an HTML diff to this path")
+    df.set_defaults(func=cmd_diff)
+
+    q = sub.add_parser("quality", help="quality report for a file or library document")
+    q.add_argument("file", nargs="?"); q.add_argument("--id"); q.add_argument("--library")
+    q.add_argument("--preset", choices=sorted(PRESETS), default="default")
+    q.set_defaults(func=cmd_quality)
+
+    cv = sub.add_parser("convert", help="export a library document as md, txt, jsonl, epub or docx")
+    cv.add_argument("id"); cv.add_argument("--format", choices=["md", "txt", "jsonl", "epub", "docx"], default="md")
+    cv.add_argument("--style", choices=citations.STYLES, default="apa")
+    cv.add_argument("--out"); cv.add_argument("--library")
+    cv.set_defaults(func=cmd_convert)
+
+    pl = sub.add_parser("polish", help="polish a library document with a local model (Ollama)")
+    pl.add_argument("id"); pl.add_argument("--library"); pl.add_argument("--model")
+    pl.add_argument("--threshold", type=float); pl.add_argument("--config")
+    pl.set_defaults(func=cmd_polish)
+
+    vd = sub.add_parser("validate", help="check a Markdown file for broken footnotes, headings and links")
+    vd.add_argument("file")
+    vd.set_defaults(func=cmd_validate)
+
+    au = sub.add_parser("audio", help="transcribe an audio or video file (needs faster-whisper)")
+    au.add_argument("file"); au.add_argument("--model", default="base"); au.add_argument("--language")
+    au.add_argument("--preset", choices=sorted(PRESETS), default="default"); au.add_argument("--library")
+    au.set_defaults(func=cmd_audio)
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tfcc", description="TFCC Studio: fetch, clean, cite and collect text.")
     sub = p.add_subparsers(dest="command", required=True)
@@ -225,6 +502,7 @@ def build_parser() -> argparse.ArgumentParser:
     lsub.add_parser("collections")
     il = lsub.add_parser("import-legacy"); il.add_argument("file")
     lb.set_defaults(func=cmd_library)
+    add_extra_parsers(sub)
     return p
 
 

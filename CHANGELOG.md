@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.2.0
+
+- Config file (`~/.tfcc/config.toml`) with validation.
+- Source registry with entry-point plugins; built-in routing for YouTube, video hosts, web and files.
+- Quality report, diff view (text and HTML), near-duplicate detection, corpus stats, term frequencies, KWIC, JSONL export.
+- EPUB 3 and DOCX export (standard library).
+- Local model polish via Ollama, localhost-only by default.
+- Markdown structure validation.
+- yt-dlp and faster-whisper adapters (written, not run here).
+- RSS and Atom feeds as batch inputs.
+- Optional ftfy mojibake repair.
+- Fixed: retention counted deliberate sound-tag removal as lost content; KWIC kept a leading space.
+
 ## 2.1.0
 
 - Article extraction chain in `tfcc/sources/article.py`: trafilatura, then the stdlib parser, then readability-lxml. Each attempt is recorded in the document history.

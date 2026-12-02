@@ -33,10 +33,34 @@ def plan_inputs(source: str) -> list[str]:
     if p.is_dir():
         return sorted(str(f) for f in p.iterdir() if f.is_file() and not f.name.startswith("."))
     text = p.read_text(encoding="utf-8", errors="replace")
+    if "<rss" in text or "<feed" in text:
+        return feed_links(text)
     if p.suffix.lower() == ".xml" or "<urlset" in text or "<sitemapindex" in text:
         return re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text)
     return [line.strip() for line in text.splitlines()
             if line.strip() and not line.strip().startswith("#")]
+
+
+def feed_links(xml_text: str) -> list[str]:
+    """Item links from an RSS 2.0 or Atom feed, in feed order, without duplicates."""
+    import xml.etree.ElementTree as ET
+
+    root = ET.fromstring(xml_text.encode("utf-8"))
+    links: list[str] = []
+    for el in root.iter():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "item":  # RSS
+            for child in el:
+                if child.tag.rsplit("}", 1)[-1] == "link" and (child.text or "").strip():
+                    links.append(child.text.strip())
+        elif tag == "entry":  # Atom
+            for child in el:
+                if child.tag.rsplit("}", 1)[-1] == "link":
+                    href = child.get("href", "")
+                    if href and child.get("rel", "alternate") == "alternate":
+                        links.append(href)
+    seen: set[str] = set()
+    return [l for l in links if not (l in seen or seen.add(l))]
 
 
 def domain_of(item: str) -> str:

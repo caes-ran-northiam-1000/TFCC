@@ -6,7 +6,7 @@ collect it into a searchable library or a batch corpus.
 ## Quick start
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py"      # 164 tests, no network, no Qt
+python -m unittest discover -s tests -p "test_*.py"      # 224 tests, no network, no Qt
 
 python -m tfcc clean lecture.srt --format md             # clean a local file
 python -m tfcc fetch "https://youtu.be/ID" --library lib.db --tag history
@@ -32,8 +32,31 @@ The default library is `~/.tfcc/library.db`. Importing the 1.x history:
 | `tfcc/corpus.py` | Batch: URL lists, sitemaps, folders; resumable manifest; per-domain rate limit; retries. |
 | `tfcc/polish.py` | Optional model step with a word-drift guard. Off by default. |
 | `tfcc/cli.py` | Command line for all of the above. |
+| `tfcc/config.py` | Settings in `~/.tfcc/config.toml`. Unknown keys are reported, not ignored. |
+| `tfcc/registry.py` | Source registry. Third-party packages add sites via the `tfcc.sources` entry-point group. |
+| `tfcc/quality.py` | Per-document quality report with flags (low retention, missing metadata, little punctuation). |
+| `tfcc/diffview.py` | Word-level diff of raw against cleaned text: text markers or HTML. |
+| `tfcc/similarity.py` | Near-duplicate detection with word shingles and Jaccard similarity. |
+| `tfcc/corpus_tools.py` | Corpus stats, term frequencies, keyword-in-context, JSONL datasets. |
+| `tfcc/exporters.py` | EPUB 3 and DOCX writers (standard library). |
+| `tfcc/models.py` | Ollama adapter for local polish. Refuses non-localhost hosts unless allowed. |
+| `tfcc/validate.py` | Markdown checks: undefined footnotes, heading jumps, empty or broken links. |
+| `tfcc/sources/ytdlp.py` | Captions from video sites via yt-dlp (optional). |
+| `tfcc/sources/audio.py` | Speech-to-text via faster-whisper (optional). |
 | `tfcc_core.py` | The 1.x API, kept so the Qt app still runs. Re-exports the pipeline. |
 | `transcript_cleaner.py` | The 1.x Qt app. Not yet moved onto `tfcc` (Phase 7). |
+
+## Commands added in 2.2
+
+- `config show | example`: current settings, or a commented example file.
+- `stats`, `terms`, `kwic TERM`, `dupes`: corpus statistics, frequent words, context search, near-duplicates.
+- `diff FILE [--html out]`: what cleaning removed.
+- `quality FILE | --id ID`: flags worth a second look.
+- `convert ID --format md|txt|jsonl|epub|docx --out FILE`: export a library document.
+- `polish ID`: polish with a local Ollama model. Localhost only unless `allow_remote_models = true`.
+- `validate FILE.md`: structure checks for generated Markdown.
+- `audio FILE`: transcribe media without captions (needs faster-whisper).
+- Feeds: `export FEED.xml` takes RSS or Atom item links as the batch input.
 
 ## Decisions I made (change any of these)
 
@@ -43,11 +66,12 @@ You didn't answer the five questions, so these are defaults:
 - **Source priority:** YouTube, web and local files are all supported at the same level.
 - **Citation style:** APA 7 is the default. MLA 9 and Chicago 17 are available.
 - **LLM polish:** off. No model is bundled. Pass any `model(prompt, text)` callable; the CLI runs an identity model only.
+- **Local models:** Ollama on localhost is the only model path. Transcripts do not leave your machine by default.
 - **Platform:** the code is pure Python and should run on Windows, macOS and Linux. CI is configured for all three, but I have only run it on Linux.
 
 ## What was tested here, and what wasn't
 
-Tested (164 tests, all passing on Linux, Python 3.12):
+Tested (224 tests, all passing on Linux, Python 3.12):
 - Cleaning, presets, dedupe, speakers, timing, golden outputs for the sample and SRT/VTT fixtures.
 - Library: dedupe, search, tags, collections, delete, legacy import, concurrent writes.
 - Sources: YouTube with fake transcript and metadata APIs; web with fake HTTP (cache, robots, paywall, boilerplate); a messy saved page through the stdlib parser; the extraction chain with fake trafilatura (success, empty, error, missing) and missing readability; SRT, VTT, Markdown, plain text, docx.
@@ -55,6 +79,14 @@ Tested (164 tests, all passing on Linux, Python 3.12):
 - Batch: failures don't stop the batch, retries and backoff, resume, rate limits, zip export.
 - Polish: the guard rejects invented or paraphrased text.
 - CLI: clean, library, cite, export, error exits.
+
+**Written but not run here** (these need packages or services I could not reach; each has a fake-input test for its logic):
+- **yt-dlp** (`sources/ytdlp.py`): the subtitle choice and document building are tested. The yt-dlp call is not.
+- **faster-whisper** (`sources/audio.py`): segment conversion is tested. Transcription is not.
+- **Ollama** (`models.py`): the request and the localhost guard are tested with a fake server. A real model is not.
+- **ftfy** (mojibake repair in `normalise_text`): wired in if installed, not run.
+- **markdown-it-py** (`validate.check_with_markdown_it`): not run; the stdlib checks are used.
+- **EPUB and DOCX**: checked for well-formed XML and structure. Not opened in an e-reader or Word. Please open one of each.
 
 **Not tested here:**
 - **Live network.** YouTube, oEmbed and web sites were not called. Only fakes were used.

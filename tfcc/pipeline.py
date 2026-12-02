@@ -72,8 +72,16 @@ _ABBREVIATIONS = frozenset({
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+try:  # optional: repairs mojibake such as "cafÃ©" -> "café"
+    import ftfy as _ftfy  # type: ignore
+except ImportError:  # pragma: no cover - depends on installed packages
+    _ftfy = None
+
+
 def normalise_text(text: str) -> str:
-    """Unicode NFC, line endings, non-breaking spaces and zero-width characters."""
+    """Mojibake repair (if ftfy is installed), Unicode NFC, line endings, non-breaking and zero-width characters."""
+    if _ftfy is not None:
+        text = _ftfy.fix_text(text)
     text = unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n"))
     text = text.replace("\u00a0", " ").replace("\u202f", " ")
     return re.sub(r"[\u200b\u200c\u200d\u2060\ufeff]", "", text)
@@ -384,7 +392,8 @@ def clean_document(doc: Document, preset: str = "default") -> Document:
     and the final retention ratio is logged so loss is visible.
     """
     cfg = PRESETS[preset]
-    source_words = doc.text.split()
+    # Sound cues like [music] are meant to go, so they do not count as lost content.
+    source_words = _TAG_RE.sub(" ", doc.text).split()
     if any(b.kind == "caption" for b in doc.blocks):
         lines: list[Line] = []
         removed_tags = 0

@@ -1,0 +1,134 @@
+"""Export a Document as EPUB 3 or DOCX. Standard library only (zipfile and XML escaping)."""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from .model import Document
+
+_CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>"""
+
+
+def _xhtml_body(doc: Document) -> str:
+    parts = [f"<h1>{escape(doc.title or 'Untitled')}</h1>"]
+    for b in doc.blocks:
+        text = escape(b.text)
+        if b.speaker:
+            text = f"<strong>{escape(b.speaker)}:</strong> {text}"
+        if b.kind == "heading":
+            level = min(6, max(2, b.level or 2))
+            parts.append(f"<h{level}>{escape(b.text)}</h{level}>")
+        elif b.kind == "quote":
+            parts.append(f"<blockquote><p>{text}</p></blockquote>")
+        elif b.kind == "list":
+            parts.append(f"<ul><li>{text}</li></ul>")
+        else:
+            parts.append(f"<p>{text}</p>")
+    return "\n".join(parts)
+
+
+def to_epub(doc: Document, path: str | Path) -> Path:
+    path = Path(path)
+    lang = (doc.language or "en").split("-")[0]
+    title = escape(doc.title or "Untitled")
+    creator = escape(doc.authors[0]) if doc.authors else ""
+    identifier = f"urn:tfcc:{doc.id or 'unknown'}"
+    xhtml = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{lang}">'
+        f"<head><title>{title}</title></head><body>{_xhtml_body(doc)}</body></html>"
+    )
+    nav = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        f'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="{lang}">'
+        "<head><title>Contents</title></head><body>"
+        f'<nav epub:type="toc"><ol><li><a href="text.xhtml">{title}</a></li></ol></nav>'
+        "</body></html>"
+    )
+    opf = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">'
+        '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+        f'<dc:identifier id="bookid">{escape(identifier)}</dc:identifier>'
+        f"<dc:title>{title}</dc:title><dc:language>{escape(lang)}</dc:language>"
+        f"<dc:creator>{creator}</dc:creator>"
+        f"<dc:source>{escape(doc.source_url)}</dc:source>"
+        f"<dc:rights>{escape(doc.licence)}</dc:rights>"
+        '<meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>'
+        "</metadata>"
+        '<manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+        '<item id="text" href="text.xhtml" media-type="application/xhtml+xml"/></manifest>'
+        '<spine><itemref idref="text"/></spine></package>'
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        # The mimetype entry must come first and be stored uncompressed.
+        z.writestr(zipfile.ZipInfo("mimetype"), "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        z.writestr("META-INF/container.xml", _CONTAINER)
+        z.writestr("OEBPS/content.opf", opf)
+        z.writestr("OEBPS/nav.xhtml", nav)
+        z.writestr("OEBPS/text.xhtml", xhtml)
+    return path
+
+
+_DOCX_CONTENT_TYPES = """<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+  <Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"""
+
+_DOCX_RELS = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"""
+
+_DOCX_DOC_RELS = """<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"""
+
+_DOCX_STYLES = """<?xml version="1.0" encoding="UTF-8"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
+    <w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/>
+    <w:pPr><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:b/><w:sz w:val="28"/></w:rPr></w:style>
+</w:styles>"""
+
+
+def _docx_para(text: str, style: str | None = None, bold_prefix: str | None = None) -> str:
+    ppr = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+    runs = ""
+    if bold_prefix:
+        runs += f'<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">{escape(bold_prefix)} </w:t></w:r>'
+    runs += f'<w:r><w:t xml:space="preserve">{escape(text)}</w:t></w:r>'
+    return f"<w:p>{ppr}{runs}</w:p>"
+
+
+def to_docx(doc: Document, path: str | Path) -> Path:
+    path = Path(path)
+    body = [_docx_para(doc.title or "Untitled", "Heading1")]
+    for b in doc.blocks:
+        if b.kind == "heading":
+            body.append(_docx_para(b.text, "Heading2" if b.level <= 2 else "Heading2"))
+        else:
+            body.append(_docx_para(b.text, bold_prefix=(f"{b.speaker}:" if b.speaker else None)))
+    document = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{''.join(body)}</w:body></w:document>"
+    )
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", _DOCX_CONTENT_TYPES)
+        z.writestr("_rels/.rels", _DOCX_RELS)
+        z.writestr("word/_rels/document.xml.rels", _DOCX_DOC_RELS)
+        z.writestr("word/document.xml", document)
+        z.writestr("word/styles.xml", _DOCX_STYLES)
+    return path
