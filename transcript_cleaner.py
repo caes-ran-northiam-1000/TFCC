@@ -51,6 +51,8 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QStyledItemDelegate,
     QPlainTextEdit,
+    QTextBrowser,
+    QTextEdit,
     QPushButton,
     QSplitter,
     QStyle,
@@ -86,9 +88,10 @@ class _TranscriptFetch(QThread):
     done = Signal(dict)  # meta: text, segments, title, author, url, transcript_type, language
     failed = Signal(str)
 
-    def __init__(self, video_id: str):
+    def __init__(self, source: str):
         super().__init__()
-        self.video_id = video_id
+        self.source = source
+        self.video_id = extract_video_id(source) or ""
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -96,6 +99,15 @@ class _TranscriptFetch(QThread):
 
     def run(self) -> None:
         try:
+            if not self.video_id:
+                # Master engine: any URL, file, feed, or pasted text.
+                if self._cancelled:
+                    return
+                from tfcc_core import fetch_any
+                meta = fetch_any(self.source)
+                if not self._cancelled:
+                    self.done.emit(meta)
+                return
             from youtube_transcript_api import YouTubeTranscriptApi
 
             listing = YouTubeTranscriptApi().list(self.video_id)
@@ -465,13 +477,13 @@ class _FetchDialog(QDialog):
     def _start_fetch(self) -> None:
         if self._thread is not None:
             return
-        video_id = extract_video_id(self.url_edit.text())
-        if not video_id:
-            self.status_label.setText("That doesn't look like a YouTube link.")
+        target = self.url_edit.text().strip()
+        if not target:
+            self.status_label.setText("Enter a link, file path, or text first.")
             self.url_edit.setFocus()
             return
-        self._set_busy(True, f"Fetching {video_id}…")
-        thread = _TranscriptFetch(video_id)
+        self._set_busy(True, f"Fetching {target[:60]}…")
+        thread = _TranscriptFetch(target)
         self._thread = thread
         thread.done.connect(self._on_done)
         thread.failed.connect(self._on_failed)
@@ -725,7 +737,7 @@ class TranscriptCleaner(AppShell):
                 self._current_citation = str(note.get("citation", ""))
                 self._last_video_title = note.get("title", "")
                 self.input_edit.setPlainText(note["original"])
-                self.output_edit.setPlainText(note["polished"])
+                self._set_output(note["polished"], markdown=True)
                 return
 
     def _delete_note(self) -> None:
@@ -751,7 +763,7 @@ class TranscriptCleaner(AppShell):
     def _record_history(self, original: str, url: str = "", title: str = "",
                         citation: str = "") -> None:
         folder = self.store.active
-        polished = self.output_edit.toPlainText()
+        polished = self._output_raw
         note = self.store.add_note(folder, original, polished, url, title, citation)
         self._current_note = (folder, note["id"])
         self._current_citation = citation
@@ -772,7 +784,7 @@ class TranscriptCleaner(AppShell):
         if self._current_note is None:
             return
         folder, note_id = self._current_note
-        polished = self.output_edit.toPlainText()
+        polished = self._output_raw
         citation = citation_for_format(self._current_citation or "",
                                        self.markdown_cb.isChecked())
         if citation and citation not in polished:
@@ -828,9 +840,11 @@ class TranscriptCleaner(AppShell):
         right_box = QWidget()
         right = QVBoxLayout(right_box)
         right.addWidget(QLabel("Cleaned text: paragraphs and tags only, no punctuation added"))
-        self.output_edit = QPlainTextEdit()
-        self.output_edit.setReadOnly(True)
+        self.output_edit = QTextBrowser()
+        self.output_edit.setOpenExternalLinks(True)
+        self.output_edit.setLineWrapMode(QTextEdit.LineWrapMode.WidgetWidth)
         right.addWidget(self.output_edit)
+        self._output_raw = ""
         splitter.addWidget(right_box)
 
         self._count_overlays: dict[QPlainTextEdit, QLabel] = {}
@@ -963,7 +977,7 @@ class TranscriptCleaner(AppShell):
             self.set_status(f"Opened {Path(path).name}")
 
     def _save_file(self) -> None:
-        text = self.output_edit.toPlainText()
+        text = self._output_raw
         if not text.strip():
             self.set_status("Nothing to save — run Clean first", 4000)
             return
@@ -984,6 +998,15 @@ class TranscriptCleaner(AppShell):
 
     def _load_sample(self) -> None:
         self.input_edit.setPlainText(SAMPLE)
+
+    def _set_output(self, text: str, markdown: bool | None = None) -> None:
+        """Show the essay as rendered rich text (markdown) or plain text."""
+        self._output_raw = text
+        md = self.markdown_cb.isChecked() if markdown is None else markdown
+        if md:
+            self.output_edit.setMarkdown(text)
+        else:
+            self.output_edit.setPlainText(text)
 
     def _clean(self, record: bool = True, citation: str | None = None) -> None:
         raw = self.input_edit.toPlainText()
@@ -1006,9 +1029,13 @@ class TranscriptCleaner(AppShell):
             markdown=self.markdown_cb.isChecked(),
             segments=segments,
         )
+        if self.markdown_cb.isChecked():
+            title = self._last_video_title
+            if title:
+                essay = f"# {title}\n\n{essay}"
         cite = citation_for_format(citation, self.markdown_cb.isChecked())
-        self.output_edit.setPlainText(essay + cite)
-        words = len(self.output_edit.toPlainText().split())
+        self._set_output(essay + cite)
+        words = len(self._output_raw.split())
 
         if self._current_note is not None:
             self._update_history_note()
@@ -1017,7 +1044,7 @@ class TranscriptCleaner(AppShell):
         self.set_status(f"Cleaned — {words} words")
 
     def _copy(self) -> None:
-        text = self.output_edit.toPlainText()
+        text = self._output_raw
         if text.strip():
             QGuiApplication.clipboard().setText(text)
             self.set_status("Copied to clipboard", 3000)
@@ -1042,6 +1069,7 @@ class TranscriptCleaner(AppShell):
         self._current_citation = ""
         self.input_edit.clear()
         self.output_edit.clear()
+        self._output_raw = ""
 
 
 if __name__ == "__main__":

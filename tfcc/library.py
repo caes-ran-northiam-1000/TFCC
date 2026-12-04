@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS tags (doc_id TEXT NOT NULL, tag TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS collections (name TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS collection_docs (collection TEXT NOT NULL, doc_id TEXT NOT NULL,
     PRIMARY KEY (collection, doc_id));
+CREATE TABLE IF NOT EXISTS reads (doc_id TEXT NOT NULL, ts TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS reads_doc ON reads (doc_id, ts);
+CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS revisions (doc_id TEXT NOT NULL, ts TEXT NOT NULL, data TEXT NOT NULL);
 CREATE VIRTUAL TABLE IF NOT EXISTS blocks_fts USING fts5(text, doc_id UNINDEXED, idx UNINDEXED);
 """
 
@@ -49,6 +53,8 @@ class Library:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        if str(path) != ":memory:":
+            self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
 
     @_locked
@@ -93,7 +99,12 @@ class Library:
 
     @_locked
     def update(self, doc: Document) -> None:
-        """Replace a stored document (for example after re-cleaning). Keeps its id."""
+        """Replace a stored document (for example after re-cleaning). Keeps its id.
+        The previous version is kept in the revisions table."""
+        row = self.db.execute("SELECT data FROM documents WHERE id = ?", (doc.id,)).fetchone()
+        if row:
+            self.db.execute("INSERT INTO revisions (doc_id, ts, data) VALUES (?,?,?)",
+                            (doc.id, datetime.now().isoformat(timespec="seconds"), row["data"]))
         with self.db:
             self.db.execute("UPDATE documents SET title=?, data=? WHERE id=?",
                             (doc.title, json.dumps(doc.to_dict(), ensure_ascii=False), doc.id))
@@ -137,15 +148,19 @@ class Library:
         if not terms:
             return []
         match = " AND ".join(f'"{t}"' for t in terms)
+        # Fetch generously, then collapse to documents and apply the limit after,
+        # so one document with many matching blocks can't crowd out the rest.
         rows = self.db.execute(
             "SELECT f.doc_id, f.idx, snippet(blocks_fts, 0, '[', ']', '…', 12) AS snip, "
             "d.title FROM blocks_fts f JOIN documents d ON d.id = f.doc_id "
             "WHERE blocks_fts MATCH ? ORDER BY rank LIMIT ?",
-            (match, limit),
+            (match, limit * 10),
         ).fetchall()
         seen: dict[str, dict] = {}
         for r in rows:
-            seen.setdefault(r["doc_id"], {"id": r["doc_id"], "title": r["title"], "snippet": r["snip"]})
+            if r["doc_id"] in seen or len(seen) >= limit:
+                continue
+            seen[r["doc_id"]] = {"id": r["doc_id"], "title": r["title"], "snippet": r["snip"]}
         return list(seen.values())
 
     # -- tags and collections ----------------------------------------------------
@@ -180,6 +195,73 @@ class Library:
     @_locked
     def collections(self) -> list[str]:
         return [r["name"] for r in self.db.execute("SELECT name FROM collections ORDER BY name")]
+
+    # -- reading history -------------------------------------------------------
+    @_locked
+    def record_read(self, doc_id: str) -> None:
+        """Note that a document was opened. Powers the review queue."""
+        with self.db:
+            self.db.execute("INSERT INTO reads (doc_id, ts) VALUES (?,?)",
+                            (doc_id, datetime.now().isoformat(timespec="seconds")))
+
+    @_locked
+    def last_read(self, doc_id: str) -> str | None:
+        row = self.db.execute(
+            "SELECT MAX(ts) AS ts FROM reads WHERE doc_id = ?", (doc_id,)).fetchone()
+        return row["ts"] if row else None
+
+    @_locked
+    def recently_read(self, limit: int = 40) -> list[dict]:
+        """Documents most recently opened, newest first — powers VRIE recents."""
+        return [dict(r) for r in self.db.execute(
+            "SELECT d.id, d.title, d.source_type, MAX(r.ts) AS last_read "
+            "FROM documents d JOIN reads r ON r.doc_id = d.id "
+            "GROUP BY d.id ORDER BY last_read DESC LIMIT ?",
+            (limit,)).fetchall()]
+
+    @_locked
+    def review_queue(self, days: int = 30, limit: int = 50) -> list[dict]:
+        """Documents not opened in `days` days (or never), newest additions first."""
+        cutoff = (datetime.now().timestamp() - days * 86400)
+        cutoff_iso = datetime.fromtimestamp(cutoff).isoformat(timespec="seconds")
+        return [dict(r) for r in self.db.execute(
+            "SELECT d.id, d.title, d.source_type, d.added, "
+            "(SELECT MAX(ts) FROM reads r WHERE r.doc_id = d.id) AS last_read "
+            "FROM documents d WHERE d.added < ? AND COALESCE("
+            "  (SELECT MAX(ts) FROM reads r WHERE r.doc_id = d.id), '') < ? "
+            "ORDER BY d.added DESC LIMIT ?",
+            (cutoff_iso, cutoff_iso, limit)).fetchall()]
+
+    @_locked
+    def revisions_of(self, doc_id: str) -> list[dict]:
+        rows = self.db.execute(
+            "SELECT ts, data FROM revisions WHERE doc_id = ? ORDER BY ts DESC",
+            (doc_id,)).fetchall()
+        return [{"ts": r["ts"], "data": json.loads(r["data"])} for r in rows]
+
+    # -- key-value state (watch folders, batch templates, misc) ------------------
+    @_locked
+    def kv_set(self, key: str, value: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?,?)",
+                            (key, value))
+
+    @_locked
+    def kv_get(self, key: str, default: str | None = None) -> str | None:
+        row = self.db.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    @_locked
+    def kv_delete(self, key: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM state WHERE key = ?", (key,))
+
+    @_locked
+    def kv_all(self, prefix: str = "") -> dict[str, str]:
+        rows = self.db.execute(
+            "SELECT key, value FROM state WHERE key LIKE ? ORDER BY key",
+            (prefix + "%",)).fetchall()
+        return {r["key"]: r["value"] for r in rows}
 
     # -- legacy import ---------------------------------------------------------------
     @_locked

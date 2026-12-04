@@ -19,6 +19,7 @@ class Block:
     text: str
     level: int = 0             # heading level (1-6)
     start: float | None = None  # seconds into the source, when known
+    end: float | None = None    # seconds into the source, when known
     speaker: str | None = None
     anchor: int | None = None   # index of the source line or cue
 
@@ -27,11 +28,13 @@ class Block:
             raise ValueError(f"unknown block kind: {self.kind!r}")
 
     def to_dict(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if v not in (None, 0, "")}
+        # Keep falsy-but-meaningful values like start=0.0 and anchor=0.
+        return {k: v for k, v in asdict(self).items() if v is not None and v != ""}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Block":
-        return cls(**d)
+        fields = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in d.items() if k in fields})
 
 
 @dataclass
@@ -79,7 +82,8 @@ class Document:
     def from_dict(cls, d: dict) -> "Document":
         d = dict(d)
         d["blocks"] = [Block.from_dict(b) for b in d.get("blocks", [])]
-        return cls(**d)
+        fields = {f for f in cls.__dataclass_fields__}
+        return cls(**{k: v for k, v in d.items() if k in fields})
 
 
 def content_hash(raw_text: str) -> str:

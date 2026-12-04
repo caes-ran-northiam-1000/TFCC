@@ -1,7 +1,7 @@
-# Required for the Qt app only. The core, CLI and tests need Python 3.10+ and nothing else.
+# Required for the Qt app only. The core, CLI and tests need Python 3.11+ and nothing else.
 PySide6>=6.6
 youtube-transcript-api>=0.6
-# rama_shell_v4 is project-specific; see README.
+# rama_shell_v5 is vendored in this repo (rama_shell_v5/).
 
 # Optional, each enables a better path when installed:
 # pysbd            better sentence segmentation (tfcc.pipeline.split_sentences)

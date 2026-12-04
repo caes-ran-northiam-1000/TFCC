@@ -75,9 +75,15 @@ class FakeWindow:
         self._last_video_title = ""
         self._fetch_result = fetch_result
         self.status = ""
+        self._output_raw = ""
         self.set_status = lambda msg, *a: setattr(self, "status", msg)
         self._refresh_notes = lambda: None
         self._refresh_folders = lambda: None
+
+        def _set_output(text, markdown=None):
+            self._output_raw = text
+            self.output_edit.text = text
+        self._set_output = _set_output
 
     def fake_dialog_factory(self, _shell):
         return FakeDialog(self._fetch_result)

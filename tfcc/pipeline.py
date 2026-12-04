@@ -27,6 +27,12 @@ PRESETS: dict[str, dict] = {
     "lecture":      dict(paragraph_words=90, hard_words=160, gap_seconds=2.5, gap_min_words=20, dedupe=True),
     "podcast":      dict(paragraph_words=60, hard_words=120, gap_seconds=1.2, gap_min_words=12, dedupe=True),
     "article":      dict(paragraph_words=80, hard_words=160, gap_seconds=2.0, gap_min_words=20, dedupe=False),
+    "wikipedia":    dict(paragraph_words=80, hard_words=170, gap_seconds=2.0, gap_min_words=20, dedupe=False),
+    "wikipedia_auto_2": dict(paragraph_words=80, hard_words=170, gap_seconds=2.0, gap_min_words=20, dedupe=False),
+    "code_auto_01":   dict(paragraph_words=80, hard_words=170, gap_seconds=2.0, gap_min_words=20, dedupe=False),
+    "news_auto_01":   dict(paragraph_words=80, hard_words=170, gap_seconds=2.0, gap_min_words=20, dedupe=False),
+    "recipe_auto_01": dict(paragraph_words=80, hard_words=170, gap_seconds=2.0, gap_min_words=20, dedupe=False),
+    "procedure_auto_01": dict(paragraph_words=80, hard_words=170, gap_seconds=2.0, gap_min_words=20, dedupe=False),
 }
 PARAGRAPH_WORDS = PRESETS["default"]["paragraph_words"]
 PARAGRAPH_HARD_WORDS = PRESETS["default"]["hard_words"]
@@ -55,6 +61,10 @@ _TAG_RE = re.compile(
     re.I,
 )
 _VOICE_RE = re.compile(r"^<v(?:\.[\w.]+)?\s+([^>]+)>\s*")
+# Inline caption markup: VTT <c.colorE5E5E5>text</c>, voice/lang tags, SRT <i>/<b>,
+# SRT override blocks {\an8}, and bare VTT timestamps inside cue text.
+_INLINE_TAG_RE = re.compile(
+    r"</?(?:c|v|lang|ruby|rt)[^>]*>|\{\\[^}]*\}|<[^>]*\d{2}:\d{2}:\d{2}[.,]\d{3}[^>]*>")
 _CHAPTER_RE = re.compile(r"chapter[ \t]+\d+[ \t]*(?:[:.\-–—][ \t]*[^\n]{0,80})?", re.I)
 _WS_RE = re.compile(r"[ \t]+")
 _ENDS_SENTENCE_RE = re.compile(r"[.!?][\"'”’)\]]*$")
@@ -156,15 +166,18 @@ def _key(word: str) -> str:
 
 
 def retention(source_words: list[str], output_words: list[str]) -> float:
-    """Share of source words that survive in the output, in order, ignoring case and punctuation."""
-    import difflib
+    """Share of source words that survive in the output, ignoring case and punctuation.
 
-    a = [_key(w) for w in source_words if _key(w)]
-    b = [_key(w) for w in output_words if _key(w)]
+    Multiset overlap via Counter: O(n) instead of the quadratic SequenceMatcher
+    this replaced. Order is not required for a retention ratio.
+    """
+    from collections import Counter
+
+    a = Counter(_key(w) for w in source_words if _key(w))
     if not a:
         return 1.0
-    matched = sum(block.size for block in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
-    return matched / len(a)
+    b = Counter(_key(w) for w in output_words if _key(w))
+    return sum((a & b).values()) / sum(a.values())
 
 
 def word_tokens(text: str) -> list[str]:
@@ -180,11 +193,12 @@ class Line:
     gap: bool = False          # a real pause precedes this line
     speaker: str | None = None
     start: float | None = None
+    end: float | None = None
     anchor: int | None = None
     chapter: bool = False
 
 
-def _gap_flags(raw_lines: list[str], segments) -> list[bool] | None:
+def _gap_flags(raw_lines: list[str], segments, gap_seconds: float = GAP_SECONDS) -> list[bool] | None:
     """Pauses between caption cues. Used only when segments match the text exactly."""
     if not segments or len(segments) != len(raw_lines):
         return None
@@ -196,7 +210,7 @@ def _gap_flags(raw_lines: list[str], segments) -> list[bool] | None:
             return None
         gap = False
         if prev is not None and prev[1] is not None and prev[2] is not None and start is not None:
-            gap = (start - (prev[1] + prev[2])) >= GAP_SECONDS
+            gap = (start - (prev[1] + prev[2])) >= gap_seconds
         flags.append(gap)
         prev = (text, start, dur)
     return flags
@@ -207,7 +221,7 @@ def parse_lines(raw: str, segments=None, sound_tags: bool = True,
     """Turn raw text into Line records. Returns (lines, sound-tag removals)."""
     text = normalise_text(raw)
     raw_lines = text.split("\n")
-    flags = _gap_flags(raw_lines, segments)
+    flags = _gap_flags(raw_lines, segments, gap_seconds or GAP_SECONDS)
     starts = None
     if segments and flags is not None:
         starts = [seg_fields(s)[1] for s in segments]
@@ -233,7 +247,7 @@ def parse_lines(raw: str, segments=None, sound_tags: bool = True,
     out: list[Line] = []
     speaker = None
     for i, (ln, gap) in enumerate(zip(lines_raw, flags)):
-        ln = _WS_RE.sub(" ", ln).strip()
+        ln = _WS_RE.sub(" ", _INLINE_TAG_RE.sub("", ln)).strip()
         if not ln:
             continue
         m = _VOICE_RE.match(ln)
@@ -290,18 +304,19 @@ def join_paragraphs(lines: list[Line], *, keep_chapters: bool, markdown: bool,
     blocks: list[Block] = []
     para: list[str] = []
     para_start: float | None = None
+    para_end: float | None = None
     para_speaker: str | None = None
     para_anchor: int | None = None
     words = 0
 
     def flush() -> None:
-        nonlocal words, para_start, para_speaker, para_anchor
+        nonlocal words, para_start, para_end, para_speaker, para_anchor
         if para:
             blocks.append(Block(kind="paragraph", text=" ".join(para), start=para_start,
-                                speaker=para_speaker, anchor=para_anchor))
+                                end=para_end, speaker=para_speaker, anchor=para_anchor))
             para.clear()
         words = 0
-        para_start = para_speaker = para_anchor = None
+        para_start = para_end = para_speaker = para_anchor = None
 
     for line in lines:
         if line.chapter:
@@ -313,7 +328,10 @@ def join_paragraphs(lines: list[Line], *, keep_chapters: bool, markdown: bool,
         if para and (speaker_changed or (line.gap and words >= gap_seconds_min_words)):
             flush()
         if not para:
-            para_start, para_speaker, para_anchor = line.start, line.speaker, line.anchor
+            para_start, para_end = line.start, line.end
+            para_speaker, para_anchor = line.speaker, line.anchor
+        elif line.end is not None:
+            para_end = line.end
         para.append(line.text)
         words += len(line.text.split())
         if words >= hard_words or (words >= paragraph_words and _ENDS_SENTENCE_RE.search(line.text)):
@@ -384,6 +402,171 @@ def clean_text(raw: str, *, preset: str = "default", keep_chapters: bool = True,
     return render_text_blocks(result.blocks, markdown=markdown)
 
 
+def _clean_wikipedia_auto2(doc: Document) -> Document:
+    """wikipedia_auto_2 preset: Rama Wikipedia Formatter engine.
+
+    Fetches the article through the MediaWiki Action API when the document
+    carries a wikipedia.org URL, then renders citation-preserving Markdown
+    (frontmatter schema, references, media, categories, attribution).
+    Falls back to best-effort conversion of stored raw text/HTML."""
+    from . import wiki_engine as we
+
+    url = (doc.source_url or "").strip()
+    raw = (doc.extra.get("raw_text") or "").strip()
+    markdown = ""
+    stats: dict = {}
+    try:
+        if "wikipedia.org" in url:
+            article = we.WikipediaAPI.fetch(url)
+            markdown, stats = we.WikipediaMarkdownBuilder(article).build()
+        elif raw:
+            mode = "HTML" if re.search(r"<\s*(?:p|div|h[1-6]|table|ol|ul)\b",
+                                       raw, re.I) else "Auto"
+            markdown = we.markdown_from_manual_input(
+                raw, mode, doc.title or "Untitled", url,
+                doc.language or "en", list(doc.tags))
+    except Exception as exc:  # noqa: BLE001
+        doc.history.append({"stage": "wikipedia_auto_2", "error": str(exc)})
+        if raw:
+            markdown = we.markdown_from_manual_input(
+                raw, "Auto", doc.title or "Untitled", url,
+                doc.language or "en", list(doc.tags))
+    if not markdown.strip():
+        markdown = (raw or doc.text or "").strip()
+    doc.blocks = [Block(kind="paragraph", text=markdown)]
+    doc.history.append({"stage": "wikipedia_auto_2", **stats})
+    return doc
+
+
+def _clean_code_auto01(doc: Document) -> Document:
+    """code_auto_01 preset: Rama Code Transcript Formatter engine.
+
+    Splits mixed prose/code text into the RAMA code_transcript schema —
+    frontmatter, context, fenced code blocks with language guesses,
+    explanation, requirements, usage and notes."""
+    from . import code_engine as ce
+
+    raw = (doc.extra.get("raw_text") or doc.text or "").strip()
+    markdown, stats = ce.format_code_transcript(
+        raw, title=doc.title or "", source_url=doc.source_url or "",
+        source_name=doc.source_name or "", retrieved=doc.retrieved or "",
+        topics=list(doc.tags))
+    doc.blocks = [Block(kind="paragraph", text=markdown)]
+    doc.history.append({"stage": "code_auto_01", **stats})
+    return doc
+
+
+def _clean_news_auto01(doc: Document) -> Document:
+    """news_auto_01 preset: Rama News Formatter engine.
+
+    Extracts article content, links and media from stored HTML or plain
+    text, then emits the RAMA-NEWS Markdown schema (frontmatter, sections,
+    sources, images, ingestion notes)."""
+    from . import news_engine as ne
+
+    raw = (doc.extra.get("raw_text") or doc.text or "").strip()
+    base = doc.source_url or ""
+    result = ne.extract_content(raw, base)
+    meta = {
+        "id": "",
+        "headline": doc.title or result.title or "Untitled News Article",
+        "author": doc.authors[0] if doc.authors else result.author,
+        "publisher": result.publisher or doc.source_name,
+        "published_at": doc.published or result.published_at,
+        "language": doc.language or result.language or "en",
+        "canonical_url": result.canonical_url or base,
+        "topics": ", ".join(doc.tags),
+    }
+    markdown = ne.build_news_markdown(
+        meta, result.content, result.links, result.removed_items,
+        result.warnings, raw, result.media)
+    doc.blocks = [Block(kind="paragraph", text=markdown)]
+    doc.history.append({"stage": "news_auto_01",
+                        "method": result.method,
+                        "links": len(result.links),
+                        "media": len(result.media)})
+    return doc
+
+
+def _clean_recipe_auto01(doc: Document) -> Document:
+    """recipe_auto_01 preset: Rama Recipe Formatter engine.
+
+    Extracts recipe data (schema.org JSON-LD when HTML is stored, else
+    pasted-text parsing) and emits the rama.recipe.v1 Markdown schema."""
+    from . import recipe_engine as re_
+
+    raw = (doc.extra.get("raw_text") or doc.text or "").strip()
+    page = None
+    r = None
+    try:
+        if re.search(r"<\s*(?:html|body|div|p|script|itemtype)", raw, re.I):
+            page = re_.recipe_from_html(raw, doc.source_url or "")
+            r = page.get("data") or page
+        else:
+            r = re_.parse_pasted_recipe(raw)
+    except Exception:  # noqa: BLE001
+        r = None
+    if not r:
+        r = {"title": doc.title or "Untitled Recipe", "url": doc.source_url or "",
+             "source": doc.source_name or "", "author": "", "published": "",
+             "description": "", "yield": "", "prep_time": "", "cook_time": "",
+             "total_time": "", "cuisine": "", "category": "", "ingredients": [],
+             "instructions": [], "equipment": [], "substitutions": [],
+             "storage": "", "notes": "", "nutrition": None, "images": [],
+             "sections": {}, "raw": raw}
+    for _k, _v in {"url": "", "source": "", "author": "", "published": "",
+                   "description": "", "yield": "", "prep_time": "",
+                   "cook_time": "", "total_time": "", "cuisine": "",
+                   "category": "", "title": doc.title or "Untitled Recipe",
+                   "ingredients": [], "instructions": [], "equipment": [],
+                   "substitutions": [], "storage": "", "notes": "",
+                   "nutrition": None, "images": [], "sections": {},
+                   "raw": raw}.items():
+        r.setdefault(_k, _v)
+    markdown = re_.build_recipe_markdown(
+        r, topics=list(doc.tags), language=doc.language or "en",
+        page_data=page)
+    doc.blocks = [Block(kind="paragraph", text=markdown)]
+    doc.history.append({"stage": "recipe_auto_01",
+                        "ingredients": len(r.get("ingredients") or []),
+                        "instructions": len(r.get("instructions") or [])})
+    return doc
+
+
+def _clean_procedure_auto01(doc: Document) -> Document:
+    """procedure_auto_01 preset: Rama Universal Procedure Formatter engine.
+
+    Fetches/extracts page content and normalizes it into the
+    rama.procedure.v1 Markdown schema with applicability, safety and
+    RAG-processing sections."""
+    from . import procedure_engine as pe
+
+    raw = (doc.extra.get("raw_text") or doc.text or "").strip()
+    url = doc.source_url or ""
+    page = None
+    source_text = raw
+    try:
+        if url and not re.search(r"<\s*(?:html|body|div|p)\b", raw, re.I):
+            html_text, final_url, _headers = pe.fetch_page(url)
+            page = pe.extract_page(html_text, final_url or url)
+            source_text = page.get("markdown") or page.get("content") or raw
+            url = final_url or url
+        elif re.search(r"<\s*(?:html|body|article|main|div|p)\b", raw, re.I):
+            page = pe.extract_page(raw, url)
+            source_text = page.get("markdown") or page.get("content") or raw
+    except Exception:  # noqa: BLE001
+        page = None
+    markdown = pe.build_procedure_markdown(
+        source_text, page=page, title=doc.title or "",
+        url=url, source=doc.source_name or "",
+        author=", ".join(doc.authors), published=doc.published,
+        language=doc.language or "en", topics=list(doc.tags))
+    doc.blocks = [Block(kind="paragraph", text=markdown)]
+    doc.history.append({"stage": "procedure_auto_01",
+                        "method": "html" if page else "text"})
+    return doc
+
+
 def clean_document(doc: Document, preset: str = "default") -> Document:
     """Clean a Document and log each stage in its history.
 
@@ -392,6 +575,16 @@ def clean_document(doc: Document, preset: str = "default") -> Document:
     and the final retention ratio is logged so loss is visible.
     """
     cfg = PRESETS[preset]
+    if preset == "wikipedia_auto_2":
+        return _clean_wikipedia_auto2(doc)
+    if preset == "code_auto_01":
+        return _clean_code_auto01(doc)
+    if preset == "news_auto_01":
+        return _clean_news_auto01(doc)
+    if preset == "recipe_auto_01":
+        return _clean_recipe_auto01(doc)
+    if preset == "procedure_auto_01":
+        return _clean_procedure_auto01(doc)
     # Sound cues like [music] are meant to go, so they do not count as lost content.
     source_words = _TAG_RE.sub(" ", doc.text).split()
     if any(b.kind == "caption" for b in doc.blocks):
@@ -411,7 +604,8 @@ def clean_document(doc: Document, preset: str = "default") -> Document:
             if _CHAPTER_RE.fullmatch(t):
                 lines.append(Line(text=t, chapter=True, anchor=b.anchor))
             else:
-                lines.append(Line(text=t, speaker=b.speaker, start=b.start, anchor=b.anchor))
+                lines.append(Line(text=t, speaker=b.speaker, start=b.start,
+                                  end=b.end, anchor=b.anchor))
         doc.history.append({"stage": "sound_tags", "removed": removed_tags})
         do_dedupe = cfg["dedupe"] and doc.transcript_type != "Manual"
         if do_dedupe:

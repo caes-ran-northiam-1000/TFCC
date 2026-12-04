@@ -14,8 +14,25 @@ from .model import Document
 
 MONTHS = ["January", "February", "March", "April", "May", "June", "July",
           "August", "September", "October", "November", "December"]
-STYLES = ("apa", "mla", "chicago")
+STYLES = ("apa", "mla", "chicago", "ieee", "vancouver", "harvard")
 EXPORTS = ("bibtex", "ris", "csl-json")
+
+_ID_RES = (
+    ("doi", re.compile(r"\b(10\.\d{4,9}/[^\s\"'<>]+)", re.I)),
+    ("arxiv", re.compile(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5}|[a-z\-]+/\d{7})", re.I)),
+    ("isbn", re.compile(r"\bISBN(?:-13)?:?\s*([\d\-]{10,17})", re.I)),
+)
+
+
+def identifiers(doc: Document) -> dict:
+    """Scholarly identifiers found in the URL/title/source name. Never guessed."""
+    haystack = " ".join(x for x in (doc.source_url, doc.title, doc.source_name) if x)
+    found = {}
+    for kind, rx in _ID_RES:
+        m = rx.search(haystack)
+        if m:
+            found[kind] = m.group(1).rstrip(".,;)")
+    return found
 
 
 def _ymd(value: str) -> tuple[int, int, int] | None:
@@ -25,11 +42,17 @@ def _ymd(value: str) -> tuple[int, int, int] | None:
     y = int(m.group(1))
     mo = int(m.group(2)) if m.group(2) else 0
     d = int(m.group(3)) if m.group(3) else 0
+    if mo and not 1 <= mo <= 12:
+        return None
+    if d and not 1 <= d <= 31:
+        return None
     return y, mo, d
 
 
 def _site(doc: Document) -> str:
-    return doc.source_name or ("YouTube" if doc.source_type == "youtube" else "")
+    if doc.source_type == "youtube":
+        return "YouTube"
+    return doc.source_name
 
 
 def _author(doc: Document) -> tuple[str, bool]:
@@ -101,6 +124,23 @@ def format_citation(doc: Document, style: str = "apa", *, markdown: bool = False
         pub = _mla_date(doc.published)
         when = f"{pub}, " if pub else ""
         text = f'{author}. "{title}." {em(site)}, {when}{url}. Accessed {_mla_date(accessed)}.'
+    elif style == "ieee":
+        year = (ymd := _ymd(doc.published)) and ymd[0] or "n.d."
+        text = (f'{author}, "{title}," {site}'
+                + (f", {year}." if year != "n.d." else ".")
+                + f" [Online]. Available: {url}")
+    elif style == "vancouver":
+        year = (ymd := _ymd(doc.published)) and ymd[0] or "n.d."
+        acc = accessed[:4] if accessed else ""
+        text = (f"{author}. {title} [Internet]. {site}; {year}"
+                + (f" [cited {acc}]" if acc else "")
+                + f". Available from: {url}")
+    elif style == "harvard":
+        year = (ymd := _ymd(doc.published)) and ymd[0] or "n.d."
+        acc = _long_date(accessed)
+        text = (f"{author} ({year}) '{title}', {site}. "
+                + (f"Accessed: {acc}. " if acc else "")
+                + f"Available at: {url}")
     else:  # chicago
         pub = _long_date(doc.published)
         date_part = f" {pub}." if pub else ""
@@ -123,7 +163,7 @@ def export_bibtex(doc: Document) -> str:
     key_name = re.sub(r"\W+", "", basis) or "anon"
     key = f"{key_name}{ymd[0] if ymd else 'nd'}{doc.id[:6]}"
     fields = {
-        "author": author,
+        "author": " and ".join(doc.authors) if doc.authors else author,
         "title": doc.title or "Untitled",
         "year": str(ymd[0]) if ymd else "",
         "url": doc.source_url,
@@ -131,6 +171,11 @@ def export_bibtex(doc: Document) -> str:
         "urldate": doc.retrieved,
         "note": "Transcript" if doc.source_type == "youtube" else "",
     }
+    ids = identifiers(doc)
+    if ids.get("doi"):
+        fields["doi"] = ids["doi"]
+    if ids.get("isbn"):
+        fields["isbn"] = ids["isbn"]
     body = ",\n".join(f"  {k} = {{{_bib_escape(str(v))}}}" for k, v in fields.items() if v)
     return f"@misc{{{key},\n{body}\n}}"
 
@@ -168,6 +213,12 @@ def export_csl(doc: Document) -> dict:
     ry = _ymd(doc.retrieved)
     if ry:
         item["accessed"] = {"date-parts": [[p for p in ry if p]]}
+    ids = identifiers(doc)
+    if ids.get("doi"):
+        item["DOI"] = ids["doi"]
+    if ids.get("arxiv"):
+        item["archive"] = "arXiv"
+        item["archive_location"] = f"https://arxiv.org/abs/{ids['arxiv']}"
     return item
 
 
@@ -193,3 +244,52 @@ def bibliography(docs: list[Document], style: str = "apa", *, markdown: bool = F
 
 def _sort_key(doc: Document) -> str:
     return (doc.authors[0] if doc.authors else doc.source_name or doc.title or "~").lower()
+
+
+_CSL_STYLE_MAP = {
+    "apa": "apa",
+    "mla": "modern-language-association",
+    "chicago": "chicago-author-date",
+    "ieee": "ieee",
+    "vancouver": "vancouver",
+    "harvard": "harvard-cite-them-right",
+}
+
+
+def render_csl(doc: Document, style: str = "apa") -> str | None:
+    """Render a citation via citeproc-py if installed; None otherwise.
+
+    citeproc-py is optional (pip install citeproc-py). Style names are mapped to
+    CSL style ids; unknown styles fall back to apa.
+    """
+    try:
+        import citeproc  # type: ignore
+        from citeproc import (Citation, CitationItem, CitationStylesBibliography,  # noqa: F401
+                              CitationStylesStyle)
+        from citeproc.formatter import plain  # noqa: F401
+        from citeproc.source.json import CiteProcJSON  # noqa: F401
+    except ImportError:
+        return None
+    try:
+        item = export(doc, "csl-json")
+        if not isinstance(item, dict):
+            return None
+        item = dict(item)
+        item.setdefault("id", doc.id or "ref1")
+        key = str(item["id"]).lower()
+        csl_style = _CSL_STYLE_MAP.get(style, "apa")
+        bib = citeproc.CitationStylesBibliography(
+            citeproc.CitationStylesStyle(csl_style),
+            citeproc.source.json.CiteProcJSON([item]),
+            formatter=citeproc.formatter.plain)
+        citation = citeproc.Citation([citeproc.CitationItem(key)])
+        bib.register(citation)
+        bib.sort()
+        entries = bib.bibliography()
+        if not entries:
+            return None
+        first = entries[0] if isinstance(entries, (list, tuple)) else entries
+        text = getattr(first, "text", None) or str(first)
+        return re.sub(r"<[^>]+>", "", text).strip() or None
+    except Exception:  # noqa: BLE001 - citeproc internals vary; degrade quietly
+        return None

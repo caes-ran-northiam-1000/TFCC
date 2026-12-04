@@ -16,10 +16,12 @@ def document_from_snippets(video_id: str, snippets, *, transcript_type: str, lan
     blocks: list[Block] = []
     texts: list[str] = []
     for i, snippet in enumerate(snippets):
-        text, start, _ = seg_fields(snippet)
+        text, start, dur = seg_fields(snippet)
         if not text.strip():
             continue
-        blocks.append(Block(kind="caption", text=text, start=start, anchor=i))
+        blocks.append(Block(kind="caption", text=text, start=start,
+                            end=(start + dur if start is not None and dur else None),
+                            anchor=i))
         texts.append(text)
     raw = "\n".join(texts)
     return Document(

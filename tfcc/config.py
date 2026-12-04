@@ -22,6 +22,8 @@ DEFAULTS: dict = {
     "ollama_model": "llama3.2",
     "allow_remote_models": False,
     "whisper_model": "base",
+    "embed_model": "nomic-embed-text",
+    "hooks": [],
 }
 
 
@@ -49,6 +51,16 @@ def load(path: str | Path | None = None) -> dict:
 def example() -> str:
     lines = ["# TFCC Studio settings. Delete any line to use its default.", ""]
     for key, value in DEFAULTS.items():
+        if key == "hooks":
+            lines += [
+                "# Commands run by `tfcc serve` when a stored document carries the tag.",
+                "# {id}, {title} and {source} are substituted.",
+                "# [[hooks]]",
+                '# tag = "needs-polish"',
+                '# command = "tfcc polish {id} --diff"',
+                "",
+            ]
+            continue
         if isinstance(value, bool):
             rendered = "true" if value else "false"
         elif isinstance(value, str):

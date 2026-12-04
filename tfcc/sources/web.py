@@ -21,12 +21,13 @@ class ExtractionError(Exception):
 
 SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "aside", "form",
              "button", "svg", "iframe", "template", "select", "option", "label", "figure"}
-TEXT_BLOCKS = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre"}
+TEXT_BLOCKS = {"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "blockquote", "pre",
+             "td", "th"}
 MAIN_TAGS = {"article", "main"}
 MIN_MAIN_WORDS = 50
 
 BOILERPLATE_RE = re.compile(
-    r"cookie|subscribe|newsletter|share this|related (articles|posts|stories)|sign up|"
+    r"cookie policy|subscribe|newsletter|share this|related (articles|posts|stories)|sign up|"
     r"advertisement|follow us|read more|all rights reserved|privacy policy|log in|"
     r"create account|skip to (main )?content",
     re.I,
@@ -57,6 +58,8 @@ class _Extractor(HTMLParser):
                 self.meta.setdefault(key, a["content"])
         elif tag == "time" and a.get("datetime") and "published" not in self.meta:
             self.meta["published"] = a["datetime"]
+        if tag == "br" and self._buf:
+            self._buf.append(" ")
         if tag in SKIP_TAGS:
             self._skip += 1
         if tag in MAIN_TAGS:
@@ -89,7 +92,10 @@ class _Extractor(HTMLParser):
     def _flush(self) -> None:
         if self._block is None:
             return
-        text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
+        if self._block == "pre":
+            text = "\n".join(ln.strip() for ln in "".join(self._buf).splitlines() if ln.strip())
+        else:
+            text = re.sub(r"\s+", " ", "".join(self._buf)).strip()
         kind = "heading" if self._block.startswith("h") else (
             "quote" if self._block == "blockquote" else "paragraph")
         if text:

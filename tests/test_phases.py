@@ -56,7 +56,7 @@ class Model(unittest.TestCase):
 # ---------------------------------------------------------------------------
 class Pipeline(unittest.TestCase):
     def test_presets_exist(self):
-        self.assertEqual(set(PRESETS), {"default", "youtube-auto", "lecture", "podcast", "article"})
+        self.assertEqual(set(PRESETS), {"default", "youtube-auto", "lecture", "podcast", "article", "wikipedia", "wikipedia_auto_2", "code_auto_01", "news_auto_01", "recipe_auto_01", "procedure_auto_01"})
 
     def test_dedupe_removes_rolling_overlap(self):
         lines = [Line("the king marched north"), Line("marched north to York"), Line("to York and then")]
@@ -355,7 +355,7 @@ class Citing(unittest.TestCase):
 
     def test_unknown_style_rejected(self):
         with self.assertRaises(ValueError):
-            citations.format_citation(doc(), "harvard")
+            citations.format_citation(doc(), "not-a-style")
 
     def test_bibtex_escapes_and_key(self):
         out = citations.export_bibtex(doc(title="Braces {here}"))

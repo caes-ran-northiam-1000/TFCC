@@ -43,8 +43,71 @@ The default library is `~/.tfcc/library.db`. Importing the 1.x history:
 | `tfcc/validate.py` | Markdown checks: undefined footnotes, heading jumps, empty or broken links. |
 | `tfcc/sources/ytdlp.py` | Captions from video sites via yt-dlp (optional). |
 | `tfcc/sources/audio.py` | Speech-to-text via faster-whisper (optional). |
-| `tfcc_core.py` | The 1.x API, kept so the Qt app still runs. Re-exports the pipeline. |
-| `transcript_cleaner.py` | The 1.x Qt app. Not yet moved onto `tfcc` (Phase 7). |
+| `tfcc/session.py` | Qt-free studio helpers: fetch, clean, render, cite, diff, quality, export — shared by the GUI. |
+| `studio.py` | TFCC Studio desktop app (PySide6 + rama_shell_v5): editor, library, document and batch pages. |
+| `tfcc_core.py` | The 1.x API, kept so the old Qt app still runs. Re-exports the pipeline. |
+| `transcript_cleaner.py` | The 1.x Qt app. Superseded by `studio.py`; kept for reference. |
+
+## Desktop app
+
+```bash
+pip install PySide6 youtube-transcript-api
+python studio.py
+```
+
+TFCC Studio is a multi-page app on `rama_shell_v5` and the `tfcc` engine:
+
+- **Studio** (home): fetch a URL/file/feed or paste text, clean it, preview the
+  rendered Markdown, copy or save. Fetches are saved to the library automatically.
+- **Library**: full-text search (FTS5), collection filter, recent documents in
+  the drawer.
+- **Document**: rendered preview, raw-vs-cleaned diff, citation in APA/MLA/Chicago,
+  quality report, stage history; export as md/txt/jsonl/epub/docx or BibTeX/RIS/CSL-JSON.
+- **Batch**: URL lists, feeds, sitemaps and folders through `tfcc.corpus` with
+  progress, per-domain rate limits and resumable manifests.
+- **Settings** (Ctrl+,): cleaning preset, citation style, batch workers/interval,
+  Ollama and Whisper options, library path; buttons to open the library folder
+  and import the 1.x `history.json`.
+- **Command palette** (Ctrl+K): every action above is registered, and typing
+  also searches library documents — Enter opens the hit.
+- **Sources** page: the fetch-source registry, including third-party plugins.
+- **Research Desk**: projects (collections) with a topic-coverage matrix, gap
+  terms, suggested reading order and anthology export.
+- **Transcript Studio**: fetch a video/page URL and inspect chapters, speakers
+  and timestamps before saving or polishing.
+- **Citation Manager**: pick documents and copy/export citations in bulk.
+- **Corpus Lab**: library statistics, top terms, KWIC and near-duplicates.
+- **Automation**: watched folders, batch templates and serve-hook status.
+- Fetches queue up when one is running; raw and cleaned panes scroll together;
+  the Document page has reading-size/font controls, a Timestamps tab and a
+  meta line with tags, topics and diff counts; the Library page edits tags and
+  folders inline and offers the review queue; first run shows a short wizard.
+- Drag files or URLs onto the window to fetch them; the cleaned pane is editable.
+- The Document page can **Polish…** a document with a local Ollama model.
+
+Engine additions since 2.2:
+
+- Summaries, key phrases, topics and entities are extracted for every stored
+  document (`tfcc/summarize.py`, `tfcc/topics.py`); `python -m tfcc summarize`,
+  `topics`.
+- `python -m tfcc watch DIR`: clean and file new files automatically.
+- `python -m tfcc review`: documents not opened recently (read history is
+  recorded when documents are opened).
+- `python -m tfcc dupes --semantic`: embedding-based near-duplicates via a local
+  Ollama embed model.
+- `python -m tfcc export-set --format anki|obsidian|epub`: export a tag,
+  collection or the whole library as study decks, vaults or anthologies.
+- `python -m tfcc sync export|import|info DIR`: portable library bundles.
+- `python -m tfcc serve` is no longer read-only: POST `/fetch` and `/webhook`
+  ingest sources; `[[hooks]]` in config.toml run commands on tagged arrivals.
+- Severe quality flags file documents into the `needs-review` collection.
+- Citation styles APA, MLA, Chicago, **IEEE, Vancouver, Harvard**; BibTeX/RIS/CSL-JSON now carry DOI, arXiv and ISBN identifiers when found in the source.
+- `python -m tfcc serve --port 8080`: read-only JSON API (`/docs`, `/search`, `/doc/<id>`, `/cite/<id>`) over the library.
+- `python -m tfcc polish <id> --diff`: word-level diff of what polish changed.
+- `studio.spec`: PyInstaller bundle for the desktop app.
+
+Engine settings for the app live in its preferences; the CLI reads
+`~/.tfcc/config.toml` (`python -m tfcc config example`).
 
 ## Commands added in 2.2
 
@@ -106,6 +169,17 @@ Tested (224 tests, all passing on Linux, Python 3.12):
 
 ## Roadmap (not started)
 
-- Phase 7: move the Qt app onto `tfcc`; library view, per-document diff, batch panel, command palette.
 - Caption-level deduplication is in; semantic deduplication across documents is not.
 - Punctuation restoration with a local model.
+- Studio polish: transcript-language picker, batch tray notifications, Qt tests.
+
+## Testing
+
+- `python3 -m unittest discover -s tests` — full suite (no network, no Qt needed
+  for the core tests; offscreen Qt smoke tests included).
+- `TFCC_LIVE=1 python3 -m unittest tests.test_live` — live network tier
+  (example.com, Wikipedia, CLI round-trip). Runs weekly in CI.
+- Optional deps for extra paths: `pip install trafilatura readability-lxml
+  citeproc-py citeproc-py-styles faster-whisper pymupdf4llm ftfy`.
+  `citeproc-py` enables `tfcc.citations.render_csl()`; without it the function
+  returns None and text citations are unaffected.

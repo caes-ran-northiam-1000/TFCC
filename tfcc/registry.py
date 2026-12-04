@@ -76,6 +76,7 @@ def names() -> list[str]:
 
 
 def reset() -> None:
-    """For tests: forget everything registered after the built-ins."""
+    """For tests: forget everything registered, including built-ins."""
     global _plugins_loaded
     _plugins_loaded = False
+    _SOURCES.clear()

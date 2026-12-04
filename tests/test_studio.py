@@ -1,0 +1,102 @@
+"""Offscreen smoke tests for studio.py (TFCC Studio GUI).
+
+Run with QT_QPA_PLATFORM=offscreen so no display is needed. These exercise the
+window, pages, library round-trip, notes panel and squircle widgets without
+network access.
+"""
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+_HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE.parent))
+sys.path.insert(0, str(_HERE))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+import _path  # noqa: E402,F401
+import studio  # noqa: E402
+
+from tfcc import session  # noqa: E402
+
+
+def _app():
+    app = QApplication.instance() or QApplication([])
+    return app
+
+
+class StudioShell(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _app()
+
+    def setUp(self):
+        self.win = studio.StudioWindow(memory=True)
+        self.win.show()
+        tmp = pathlib.Path(tempfile.mkdtemp()) / "lib.db"
+        self.win.prefs.set("tfcc.library_path", str(tmp))
+        self.win._reload_library()
+
+    def tearDown(self):
+        self.win.close()
+        self.win.deleteLater()
+
+    def test_pages_and_actions_registered(self):
+        pages = {k for k in self.win._pages}
+        self.assertIn("main", pages)
+        ids = {i.id for i in self.win.actions.all()}
+        self.assertIn("studio.fetch", ids)
+        self.assertIn("studio.clean", ids)
+        doc_page = self.win.findChild(studio._DocumentPage)
+        self.assertIsNotNone(doc_page)
+        channel_page = self.win.findChild(studio._ChannelPage)
+        self.assertIsNotNone(channel_page)
+
+    def test_clean_paste_and_add_to_library(self):
+        self.win.editor.raw_edit.setPlainText(
+            "Chapter 1: Test\n0:00 secondsHello there world.\n")
+        self.win._on_clean_editor()
+        self.assertTrue(self.win.editor.out_raw.strip())
+        self.win._on_add_to_library()
+        rows = self.win.library().list()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("pasted", rows[0]["title"])
+
+    def test_notes_panel_lists_collection_docs(self):
+        lib = self.win.library()
+        doc = session.clean_in_place(session.paste_document("note one two three " * 10))
+        lib.add(doc)
+        lib.create_collection("c1")
+        lib.add_to_collection("c1", doc.id)
+        self.win._active_collection = "c1"
+        self.win.editor.refresh_notes()
+        self.assertEqual(self.win.editor.notes_list.count(), 1)
+
+    def test_note_click_loads_editor_not_page(self):
+        lib = self.win.library()
+        doc = session.clean_in_place(session.paste_document("loadable content here " * 10))
+        lib.add(doc)
+        self.win._load_note(doc.id)
+        self.assertIn("loadable", self.win.editor.raw_edit.toPlainText().lower())
+        self.assertEqual(self.win.current_page, "main")
+
+    def test_document_page_tabs(self):
+        lib = self.win.library()
+        doc = session.clean_in_place(session.paste_document("document body text " * 20))
+        lib.add(doc)
+        doc_id = lib.list()[0]["id"]
+        doc_page = self.win.findChild(studio._DocumentPage)
+        self.assertTrue(doc_page.show_document(doc_id))
+        self.assertIn("document", doc_page.preview.toPlainText().lower())
+        self.assertIn("words", doc_page.quality_view.toPlainText())
+
+    def test_squircle_widgets_present(self):
+        combos = self.win.findChildren(studio._SquircleCombo)
+        self.assertGreaterEqual(len(combos), 6)
+
+
+if __name__ == "__main__":
+    unittest.main()

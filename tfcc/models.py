@@ -62,3 +62,25 @@ class OllamaModel:
         if "response" not in data:
             raise TransientError(f"unexpected reply from model server: {str(data)[:120]}")
         return str(data["response"]).strip()
+
+
+class OllamaEmbedder:
+    """Ollama's embedding endpoint (/api/embed). Same localhost-only rule as OllamaModel."""
+
+    def __init__(self, model: str, url: str = "http://localhost:11434", *,
+                 allow_remote: bool = False, timeout: float = 60.0, post=None):
+        _check_host(url, allow_remote)
+        self.name = f"ollama-embed:{model}"
+        self.model = model
+        self.url = url.rstrip("/") + "/api/embed"
+        self.timeout = timeout
+        self._post = post or _post_json
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        """Embed a batch of texts. Returns one vector per input."""
+        payload = {"model": self.model, "input": texts}
+        data = self._post(self.url, payload, self.timeout)
+        vectors = data.get("embeddings")
+        if not isinstance(vectors, list) or len(vectors) != len(texts):
+            raise TransientError(f"unexpected reply from embed endpoint: {str(data)[:120]}")
+        return [list(map(float, v)) for v in vectors]

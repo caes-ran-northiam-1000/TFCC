@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import Callable
 
 from .model import Document
-from .render import render_markdown, render_text, stable_filename
+from .render import (render_markdown, render_text, render_wikipedia,
+                     render_youtube_auto2, stable_filename)
 from .web_access import PermanentError, TransientError
 
 # ---------------------------------------------------------------------------
@@ -36,7 +37,9 @@ def plan_inputs(source: str) -> list[str]:
     if "<rss" in text or "<feed" in text:
         return feed_links(text)
     if p.suffix.lower() == ".xml" or "<urlset" in text or "<sitemapindex" in text:
-        return re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text)
+        import html as _html
+        return [_html.unescape(u) for u in
+                re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", text)]
     return [line.strip() for line in text.splitlines()
             if line.strip() and not line.strip().startswith("#")]
 
@@ -179,6 +182,7 @@ def run_batch(inputs: list[str], *, manifest: Manifest, fetcher: Fetcher, out_di
               processor: Processor | None = None, library=None, fmt: str = "md",
               citation_style: str = "apa", workers: int = 4, interval: float = 1.0,
               retries: int = 3, backoff: float = 2.0, force: bool = False,
+              storer=None, cancel=None,
               sleep=time.sleep, clock=time.monotonic) -> RunReport:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -191,6 +195,8 @@ def run_batch(inputs: list[str], *, manifest: Manifest, fetcher: Fetcher, out_di
     report.skipped = len(inputs) - len(todo)
 
     def process(item: str) -> None:
+        if cancel is not None and cancel():
+            return  # leave the item pending for a later run
         limiter.wait(domain_of(item))
         attempts = 0
         while True:
@@ -202,7 +208,11 @@ def run_batch(inputs: list[str], *, manifest: Manifest, fetcher: Fetcher, out_di
                 if attempts > retries:
                     _fail(item, f"gave up after {attempts} attempts: {exc}")
                     return
-                sleep(backoff * (2 ** (attempts - 1)))
+                if "429" in str(exc):
+                    # rate-limit window: wait minutes, not seconds
+                    sleep(min(60.0 * (2 ** (attempts - 1)), 300.0))
+                else:
+                    sleep(backoff * (2 ** (attempts - 1)))
             except PermanentError as exc:
                 _fail(item, str(exc), attempts)
                 return
@@ -212,10 +222,42 @@ def run_batch(inputs: list[str], *, manifest: Manifest, fetcher: Fetcher, out_di
         try:
             if processor:
                 doc = processor(doc)
-            doc_id, is_new = (library.add(doc) if library else (doc.id, True))
-            name = stable_filename(doc, "md" if fmt == "md" else "txt")
-            text = (render_markdown(doc, citation_style=citation_style) if fmt == "md"
-                    else render_text(doc, citation_style=citation_style))
+            if storer:
+                doc_id, is_new = storer(doc)
+            else:
+                doc_id, is_new = (library.add(doc) if library else (doc.id, True))
+            if fmt == "wiki":
+                name = stable_filename(doc, "md")
+                text = render_wikipedia(doc)
+            elif fmt == "youtube_auto_2":
+                name = stable_filename(doc, "md")
+                text = render_youtube_auto2(doc)
+            elif fmt == "paper":
+                name = stable_filename(doc, "md")
+                text = render_paper(doc)
+            elif fmt == "web_auto_100":
+                name = stable_filename(doc, "md")
+                text = render_web_auto100(doc)
+            elif fmt == "book_auto_100":
+                name = stable_filename(doc, "md")
+                text = render_book_auto100(doc)
+            elif fmt == "podcast_auto_100":
+                name = stable_filename(doc, "md")
+                text = render_podcast_auto100(doc)
+            elif fmt == "report_auto_100":
+                name = stable_filename(doc, "md")
+                text = render_report_auto100(doc)
+            elif fmt == "primary_auto_100":
+                name = stable_filename(doc, "md")
+                text = render_primary_auto100(doc)
+            elif fmt == "universal_auto_100":
+                name = stable_filename(doc, "md")
+                text = render_universal_auto100(doc)
+            else:
+                name = stable_filename(doc, "md" if fmt == "md" else "txt")
+                text = (render_markdown(doc, citation_style=citation_style)
+                        if fmt == "md"
+                        else render_text(doc, citation_style=citation_style))
             (out / name).write_text(text, encoding="utf-8")
             manifest.update(item, status="done", doc_id=doc_id, output=name, error="",
                             attempts=attempts, duplicate=not is_new,
@@ -266,6 +308,7 @@ def export_zip(out_dir: str | Path, zip_path: str | Path) -> Path:
     out = Path(out_dir)
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(out.rglob("*")):
-            if f.is_file() and f.suffix != ".tmp":
+            if f.is_file() and f.suffix != ".tmp" \
+                    and not any(part.startswith(".") for part in f.relative_to(out).parts):
                 z.write(f, f.relative_to(out))
     return Path(zip_path)

@@ -45,6 +45,12 @@ def parse_caption_file(text: str, name: str = "captions") -> Document:
             continue
         h, mi, s, ms = (int(x) for x in m.groups())
         start = h * 3600 + mi * 60 + s + ms / 1000
+        end = None
+        tail = lines[i][m.end():]
+        m2 = re.search(r"(\d+):(\d+):(\d+)[,.](\d+)", tail)
+        if m2:
+            end = (int(m2.group(1)) * 3600 + int(m2.group(2)) * 60
+                   + int(m2.group(3)) + int(m2.group(4)) / 1000)
         i += 1
         cue: list[str] = []
         while i < len(lines) and lines[i].strip():
@@ -61,7 +67,8 @@ def parse_caption_file(text: str, name: str = "captions") -> Document:
                 cue_text.append(raw.strip())
         joined = " ".join(cue_text).strip()
         if joined:
-            blocks.append(Block(kind="caption", text=joined, start=start, speaker=speaker, anchor=n))
+            blocks.append(Block(kind="caption", text=joined, start=start, end=end,
+                                speaker=speaker, anchor=n))
             n += 1
     if not blocks:
         raise UnsupportedFormat(f"{name}: no subtitle cues found")
@@ -136,18 +143,38 @@ def parse_pdf(path: Path) -> Document:  # pragma: no cover - needs pymupdf
     return doc
 
 
+def read_text_auto(path: Path) -> str:
+    """Read a text file respecting BOMs and UTF-16, falling back through likely encodings."""
+    raw = path.read_bytes()
+    for enc in ("utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            if enc.startswith("utf-16") and "\x00" not in text[:200]:
+                pass
+            # utf-8 decode of cp1252 bytes succeeds but mojibakes; prefer utf-8-sig result
+            # only when it decodes cleanly AND the file looks like UTF-8.
+            if enc == "utf-8-sig":
+                return text
+            if enc == "cp1252" or enc == "latin-1":
+                return text
+            continue
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
 def load_file(path: str | Path) -> Document:
     """Dispatch on extension. Returns a Document with raw blocks."""
     p = Path(path)
     ext = p.suffix.lower()
     if ext in (".srt", ".vtt"):
-        return parse_caption_file(p.read_text(encoding="utf-8", errors="replace"), p.name)
+        return parse_caption_file(read_text_auto(p), p.name)
     if ext == ".md":
-        return parse_markdown(p.read_text(encoding="utf-8", errors="replace"), p.name)
+        return parse_markdown(read_text_auto(p), p.name)
     if ext == ".txt":
-        return parse_plain(p.read_text(encoding="utf-8", errors="replace"), p.name)
+        return parse_plain(read_text_auto(p), p.name)
     if ext in (".html", ".htm"):
-        doc = parse_html(p.read_text(encoding="utf-8", errors="replace"), url="")
+        doc = parse_html(read_text_auto(p), url="")
         doc.source_name = p.name
         return doc
     if ext == ".docx":

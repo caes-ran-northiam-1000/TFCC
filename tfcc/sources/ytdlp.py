@@ -66,8 +66,18 @@ def fetch(url: str, *, get=None) -> Document:  # pragma: no cover - needs yt-dlp
 
     if get is None:
         def get(u: str) -> bytes:
-            status, _, body = default_opener(u, {})
+            status, _, body = default_opener(u, {
+                "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                              "AppleWebKit/537.36 (KHTML, like Gecko) "
+                              "Chrome/131.0 Safari/537.36",
+                "Accept": "*/*",
+                "Referer": "https://www.youtube.com/",
+            })
             if status != 200:
+                from ..web_access import TransientError
+                if status == 429 or status >= 500:
+                    raise TransientError(
+                        f"subtitle download failed: HTTP {status}")
                 raise RuntimeError(f"subtitle download failed: HTTP {status}")
             return body
     with YoutubeDL({"skip_download": True, "quiet": True, "no_warnings": True}) as ydl:

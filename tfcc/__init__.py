@@ -3,6 +3,6 @@
 Headless core. The Qt app and the command line both use this package.
 """
 
-__version__ = "2.0.0"
+__version__ = "2.4.0"
 
 from .model import Block, Document, content_hash, slugify  # noqa: F401

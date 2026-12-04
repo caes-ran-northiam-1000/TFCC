@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -61,6 +62,10 @@ class HttpCache:
 
     def get(self, url: str) -> tuple[bytes, bool]:
         """Return (body, from_cache). Raises TransientError or PermanentError."""
+        return self.get_with_meta(url)[:2]
+
+    def get_with_meta(self, url: str) -> tuple[bytes, bool, str]:
+        """Like get(), plus the declared charset ("" when unknown)."""
         meta_path, body_path = self._paths(url)
         headers = {}
         cached = None
@@ -72,13 +77,21 @@ class HttpCache:
                 headers["If-Modified-Since"] = cached["last_modified"]
         status, resp_headers, body = self.opener(url, headers)
         if status == 304 and cached is not None:
-            return body_path.read_bytes(), True
+            cached_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            return body_path.read_bytes(), True, cached_meta.get("charset", "")
+        # Persist the declared charset so callers can decode correctly.
+        charset = ""
+        ctype = resp_headers.get("content-type", "")
+        m = re.search(r"charset=([\w.-]+)", ctype, re.I)
+        if m:
+            charset = m.group(1)
         _check_status(url, status)
         meta = {"etag": resp_headers.get("etag", ""),
-                "last_modified": resp_headers.get("last-modified", "")}
+                "last_modified": resp_headers.get("last-modified", ""),
+                "charset": charset}
         body_path.write_bytes(body)
         meta_path.write_text(json.dumps(meta), encoding="utf-8")
-        return body, False
+        return body, False, charset
 
 
 class Robots:
@@ -100,6 +113,20 @@ class Robots:
         if rules == "allow":
             return True
         return rules.can_fetch(self.agent, url)
+
+    def crawl_delay(self, url: str) -> float:
+        """Crawl-delay in seconds declared by robots.txt, or 0."""
+        parts = urllib.parse.urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        if origin not in self._parsers:
+            self._parsers[origin] = self._load(origin)
+        rules = self._parsers[origin]
+        if rules in ("deny", "allow"):
+            return 0.0
+        try:
+            return float(rules.crawl_delay(self.agent) or 0.0)
+        except Exception:  # noqa: BLE001
+            return 0.0
 
     def _load(self, origin: str):
         try:

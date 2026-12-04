@@ -24,7 +24,10 @@ def segments_to_document(segments, *, title: str = "", source: str = "", languag
         text = str(_field(seg, "text")).strip()
         if not text:
             continue
-        blocks.append(Block(kind="caption", text=text, start=float(_field(seg, "start")), anchor=i))
+        start = float(_field(seg, "start"))
+        end = _field(seg, "end")
+        blocks.append(Block(kind="caption", text=text, start=start,
+                            end=float(end) if end is not None else None, anchor=i))
         texts.append(text)
     return Document(
         title=title,
