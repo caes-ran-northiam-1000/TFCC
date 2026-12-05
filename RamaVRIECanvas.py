@@ -1,4 +1,4 @@
-"""Compatibility import for the AI workspace VRIE canvas."""
+"""Compatibility import for the unified RamaVRIECanvas package."""
 
-from workspaces.ai.vrie_canvas import RamaVRIECanvas  # noqa: F401
+from RamaVRIECanvas import RamaVRIECanvas  # noqa: F401
 

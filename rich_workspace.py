@@ -1,6 +1,6 @@
-"""Compatibility import for the Viewer rich-workspace implementation."""
+"""Compatibility import for the unified RamaVRIECanvas package."""
 
-from workspaces.viewer.rich_workspace import (  # noqa: F401
+from RamaVRIECanvas import (  # noqa: F401
     RichPage,
     RichWorkspace,
     ShellSession,

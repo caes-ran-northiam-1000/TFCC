@@ -91,8 +91,11 @@ core CLI.
 
 The refactor moved implementations without changing their public launch paths:
 
-- `RamaVRIECanvas.py`, `rama_vrie.py`, `manas_editor.py`, and `rich_workspace.py`
-  forward to the workspace implementations.
+- `RamaVRIECanvas/` is the unified canvas library. It contains
+  `RamaVRIECanvas`, `RichPage`, `RichWorkspace`, `ShellSession`, and
+  `StreamWorker`.
+- `RamaVRIECanvas.py`, `rama_vrie.py`, `manas_editor.py`, `rich_workspace.py`,
+  and the former workspace import paths remain compatibility shims.
 - Existing root-level component imports forward to `components/`.
 - `transcript_cleaner.py` forwards to `_archive/legacy/transcript_cleaner.py`.
   The legacy app still imports the unavailable `rama_shell_v4` package, so that

@@ -1221,7 +1221,7 @@ def _auto_scrollbars(widget: QWidget, *, hide_ms: int = 900) -> None:
 def _rich_page():
     """RichPage if QtWebEngine is available, else None."""
     try:
-        from workspaces.viewer.rich_workspace import RichPage
+        from RamaVRIECanvas import RichPage
         return RichPage()
     except Exception:  # noqa: BLE001
         return None
@@ -1934,7 +1934,7 @@ class _AssistantPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         try:
-            from workspaces.viewer.rich_workspace import RichWorkspace
+            from RamaVRIECanvas import RichWorkspace
             self.ws = RichWorkspace(self, responder=self._respond)
         except Exception as exc:  # noqa: BLE001
             lay.addWidget(QLabel(

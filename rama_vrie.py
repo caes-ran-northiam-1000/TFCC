@@ -1,5 +1,3 @@
-"""Rama VRIE engine — compatibility shim.
+"""Compatibility shim for the unified RamaVRIECanvas package."""
 
-The canvas lives in workspaces/ai/vrie_canvas.py; this module re-exports it.
-"""
-from workspaces.ai.vrie_canvas import RamaVRIECanvas  # noqa: F401
+from RamaVRIECanvas import RamaVRIECanvas  # noqa: F401

@@ -42,9 +42,12 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
         from manas_editor import NotesWorkspace
         from rama_vrie import RamaVRIECanvas as LegacyCanvas
         from rich_workspace import RichWorkspace
+        from RamaVRIECanvas import RichPage, RichWorkspace as UnifiedWorkspace
 
         self.assertIs(LegacyCanvas, Canvas)
         self.assertTrue(all((NotesWorkspace, RichWorkspace)))
+        self.assertIs(RichWorkspace, UnifiedWorkspace)
+        self.assertTrue(issubclass(RichPage, object))
         self.assertTrue((ROOT / "transcript_cleaner.py").is_file())
 
 
