@@ -15,10 +15,17 @@ _HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
 sys.path.insert(0, str(_HERE))
 
-from PySide6.QtWidgets import QApplication, QScrollArea  # noqa: E402
+from PySide6.QtWidgets import (  # noqa: E402
+    QApplication,
+    QAbstractScrollArea,
+    QScrollArea,
+)
 
 import _path  # noqa: E402,F401
 import studio  # noqa: E402
+from components.rama_ta_translucent_sbar import (  # noqa: E402
+    RamaTranslucentScrollBar,
+)
 
 from tfcc import session  # noqa: E402
 
@@ -59,6 +66,12 @@ class StudioShell(unittest.TestCase):
         channel_scroll = channel_page.findChild(QScrollArea)
         self.assertIsNotNone(channel_scroll)
         self.assertTrue(channel_scroll.widgetResizable())
+        scroll_areas = self.win.findChildren(QAbstractScrollArea)
+        self.assertTrue(scroll_areas)
+        self.assertTrue(all(
+            isinstance(area.verticalScrollBar(), RamaTranslucentScrollBar)
+            and isinstance(area.horizontalScrollBar(), RamaTranslucentScrollBar)
+            for area in scroll_areas))
         self.assertGreaterEqual(channel_page.results.minimumHeight(), 120)
 
     def test_channel_queue_selection_and_saved_preset(self):
