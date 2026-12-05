@@ -69,7 +69,7 @@ class ViewerContextMenuTests(unittest.TestCase):
 
     def test_webengine_viewer_uses_native_context_menu_policy(self):
         from studio import _OutputViewer
-        from rich_workspace import RichPage
+        from RamaVRIECanvas import RichPage
 
         viewer = RichPage()
 
@@ -84,7 +84,7 @@ class ViewerContextMenuTests(unittest.TestCase):
 
     def test_webengine_viewer_context_menu_always_has_copy_and_select_all(self):
         from studio import _OutputViewer
-        from rich_workspace import RichPage
+        from RamaVRIECanvas import RichPage
 
         viewer = RichPage()
         _OutputViewer._install_viewer_context(None, viewer)
@@ -127,7 +127,7 @@ class ViewerContextMenuTests(unittest.TestCase):
         self.assertTrue(actions["copy"].isEnabled())
 
     def test_selected_webengine_text_keeps_standard_actions_and_adds_text_services(self):
-        from rich_workspace import _add_viewer_selection_actions
+        from RamaVRIECanvas import _add_viewer_selection_actions
 
         menu = QMenu()
         menu.addAction("Copy")

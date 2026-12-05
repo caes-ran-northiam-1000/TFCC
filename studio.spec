@@ -11,6 +11,7 @@ a = Analysis(
         ('tfcc', 'tfcc'),
         ('aikit', 'aikit'),
         ('components', 'components'),
+        ('RamaVRIECanvas', 'RamaVRIECanvas'),
         ('workspaces', 'workspaces'),
         ('manas_notes', 'manas_notes'),
         ('tfcc_core.py', '.'),

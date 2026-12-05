@@ -94,16 +94,7 @@ from rama_shell_v5.core.prefs import Prefs as _FramePrefs
 from rama_shell_v5.core import runtime as _frame_runtime
 from rama_shell_v5.style.ui_style import UIStyle as _FrameUIStyle
 from rama_shell_v5.settings.page import SettingsPage as _FrameSettingsPage
-_vrie_canvas_spec = importlib.util.spec_from_file_location(
-    "_tfcc_rama_vrie_canvas",
-    Path(__file__).with_name("workspaces").joinpath("ai", "vrie_canvas.py"),
-)
-if _vrie_canvas_spec is None or _vrie_canvas_spec.loader is None:
-    raise ImportError("Could not load TFCC's VRIE canvas implementation.")
-_vrie_canvas_module = importlib.util.module_from_spec(_vrie_canvas_spec)
-sys.modules[_vrie_canvas_spec.name] = _vrie_canvas_module
-_vrie_canvas_spec.loader.exec_module(_vrie_canvas_module)
-RamaVRIECanvas = _vrie_canvas_module.RamaVRIECanvas
+from RamaVRIECanvas import RamaVRIECanvas
 from rama_shell_v5.widgets.nav import SectionedNav as _FrameNav
 from rama_shell_v5.widgets.icons import IconButton as _FrameIconButton
 from rama_shell_v5.settings.fields import (
