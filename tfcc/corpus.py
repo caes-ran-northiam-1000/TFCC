@@ -183,6 +183,7 @@ def run_batch(inputs: list[str], *, manifest: Manifest, fetcher: Fetcher, out_di
               citation_style: str = "apa", workers: int = 4, interval: float = 1.0,
               retries: int = 3, backoff: float = 2.0, force: bool = False,
               storer=None, cancel=None,
+              on_saved: Callable[[str, Document], None] | None = None,
               sleep=time.sleep, clock=time.monotonic) -> RunReport:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -265,6 +266,8 @@ def run_batch(inputs: list[str], *, manifest: Manifest, fetcher: Fetcher, out_di
             with report_lock:
                 report.done += 1
                 report.duplicates += 0 if is_new else 1
+            if on_saved:
+                on_saved(item, doc)
         except Exception as exc:  # noqa: BLE001
             _fail(item, f"could not save: {type(exc).__name__}: {exc}", attempts)
 

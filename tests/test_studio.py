@@ -54,6 +54,30 @@ class StudioShell(unittest.TestCase):
         self.assertIsNotNone(doc_page)
         channel_page = self.win.findChild(studio._ChannelPage)
         self.assertIsNotNone(channel_page)
+        self.assertEqual(channel_page.dashboard.columnCount(), 7)
+        self.assertIsNotNone(channel_page.retry_failed_btn)
+
+    def test_channel_queue_selection_and_saved_preset(self):
+        from tfcc.model import Document
+
+        channel = self.win.findChild(studio._ChannelPage)
+        url = "https://youtu.be/abcdefghijk"
+        self.assertEqual(studio._ChannelWorker._current_item_for(
+            Document(source_url=url)), url)
+        channel._populate_queue(
+            [{"url": url, "title": "Lecture", "duration": 125, "thumbnail": ""}],
+            "https://youtube.com/@history")
+        self.assertEqual(channel.dashboard.item(0, 2).text(), "Lecture")
+        self.assertEqual(channel.dashboard.item(0, 3).text(), "2:05")
+        self.assertEqual(channel.dashboard.item(0, 4).text(), "queued")
+        channel.dashboard.item(0, 0).setCheckState(
+            studio.Qt.CheckState.Unchecked)
+        self.assertFalse(channel._queue[0]["selected"])
+        channel.preset_name_edit.setText("test preset")
+        channel._save_preset()
+        self.assertEqual(
+            self.win.library().kv_get("channel-preset:test preset") is not None,
+            True)
 
     def test_clean_paste_and_add_to_library(self):
         self.win.editor.raw_edit.setPlainText(

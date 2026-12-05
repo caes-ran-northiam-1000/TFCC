@@ -19,14 +19,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtNetwork import (
+    QLocalServer, QLocalSocket, QNetworkAccessManager, QNetworkReply,
+    QNetworkRequest,
+)
 from PySide6.QtCore import (
     QVariantAnimation,
     QEvent, QEasingCurve, QObject, QPropertyAnimation, QRectF, QSize, QThread, QTimer,
     Qt, QUrl, Signal,
 )
 from PySide6.QtGui import (
-    QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen,
+    QColor, QDesktopServices, QFont, QFontMetrics, QIcon, QPainter, QPainterPath, QPen,
     QTextCharFormat, QTextCursor, QTextDocument, QTextOption,
     QKeySequence, QShortcut, QPixmap, QLinearGradient,
 )
@@ -107,7 +110,7 @@ from rama_shell_v5.settings.fields import (
     Button, Choice, Info, Number, PathField, Text, Toggle,
 )
 
-from tfcc import citations, corpus, registry, session
+from tfcc import channels, citations, corpus, registry, session
 from tfcc.model import Document
 
 from rama_shell_v5.services.command_palette import CommandPalette
@@ -950,8 +953,9 @@ class _ChannelWorker(QThread):
     corpus batch one item at a time (fetch -> clean -> collect -> batch save)."""
 
     started = Signal(int)
+    resolved = Signal(object)
     progressed = Signal(int, int, str)
-    item_saved = Signal(str)
+    item_saved = Signal(str, str)
     item_failed = Signal(str, str)
     item_stage = Signal(str, str)
     logline = Signal(str)
@@ -961,7 +965,8 @@ class _ChannelWorker(QThread):
     def __init__(self, shell: "StudioWindow", source: str, out_dir: str,
                  preset: str, style: str, fmt: str, interval: float,
                  retries: int, collection: str, library_path: str,
-                 workers: int = 1, force: bool = False):
+                 workers: int = 1, force: bool = False,
+                 source_override: list[str] | None = None):
         super().__init__(shell)
         self.shell = shell
         self.source = source
@@ -975,104 +980,26 @@ class _ChannelWorker(QThread):
         self.library_path = library_path
         self.workers = workers
         self.force = force
+        self.source_override = list(source_override or [])
         self._cancelled = False
 
-    # -- resolution ----------------------------------------------------------
     @staticmethod
-    def _video_url(token: str) -> str | None:
-        token = token.strip().strip("<>()[]{}.,;:!?")
-        if not token:
-            return None
-        if re.fullmatch(r"[\w-]{11}", token):
-            return f"https://youtu.be/{token}"
-        m = re.search(r"(?:v=|youtu\.be/|shorts/|live/)([\w-]{11})", token)
-        if m:
-            return f"https://youtu.be/{m.group(1)}"
-        return None
-
-    @staticmethod
-    def _yt_dlp_urls(url: str) -> list[str]:
-        try:
-            from yt_dlp import YoutubeDL  # type: ignore
-        except ImportError:
-            return []
-        with YoutubeDL({"skip_download": True, "extract_flat": True,
-                        "quiet": True, "no_warnings": True}) as ydl:
-            info = ydl.extract_info(url, download=False)
-        urls = []
-        for entry in (info or {}).get("entries") or []:
-            vid = entry.get("id") or ""
-            if vid:
-                urls.append(f"https://youtu.be/{vid}")
-        return urls
-
-    @staticmethod
-    def _rss_urls(channel_id: str, limit: int = 60) -> list[str]:
-        import urllib.request
-        import xml.etree.ElementTree as ET
-        req = urllib.request.Request(
-            f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}",
-            headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            root = ET.fromstring(r.read())
-        ns = {"a": "http://www.w3.org/2005/Atom",
-              "yt": "http://www.youtube.com/xml/schemas/2015"}
-        urls = []
-        for e in root.findall("a:entry", ns)[:limit]:
-            vid = e.findtext("yt:videoId", "", ns)
-            if vid:
-                urls.append(f"https://youtu.be/{vid}")
-        return urls
-
-    @staticmethod
-    def _channel_id(url: str) -> str | None:
-        m = re.search(r"channel_id=(UC[\w-]+)", url) or \
-            re.search(r"/channel/(UC[\w-]+)", url)
-        if m:
-            return m.group(1)
-        # @handle / /c/ / /user/ pages carry the id in the HTML
-        try:
-            from tfcc.web_access import default_opener
-            status, _, body = default_opener(url, {"User-Agent": "Mozilla/5.0"})
-            if status != 200:
-                return None
-            html = body.decode("utf-8", "replace")
-            m = (re.search(r'"channelId"\s*:\s*"(UC[\w-]+)"', html)
-                 or re.search(r"channel_id=(UC[\w-]+)", html)
-                 or re.search(r'"externalId"\s*:\s*"(UC[\w-]+)"', html))
-            return m.group(1) if m else None
-        except Exception:  # noqa: BLE001
-            return None
-
-    def _resolve(self, source: str) -> list[str]:
-        source = source.strip()
-        self._resolve_how = "pasted video list"
-        # pasted/listed video URLs or bare IDs
-        tokens = [t for t in re.split(r"[\s,;]+", source) if t]
-        urls = [u for u in (self._video_url(t) for t in tokens) if u]
-        if len(urls) > 1 or (urls and len(tokens) == 1
-                             and re.search(r"youtu", tokens[0])):
-            if urls:
-                return urls
-        if "playlist?list=" in source or "/playlist" in source \
-                or "/channel/" in source or "/@" in source \
-                or "/c/" in source or "/user/" in source:
-            flat = self._yt_dlp_urls(source)
-            if flat:
-                self._resolve_how = "yt-dlp playlist flatten"
-                return flat
-            cid = self._channel_id(source)
-            if cid:
-                self._resolve_how = f"channel id {cid} via RSS"
-                return self._rss_urls(cid)
-            self._resolve_how = "channel unresolved — generic batch source"
-        return urls
+    def _current_item_for(doc: Document) -> str:
+        return doc.source_url or ""
 
     def run(self) -> None:
-        try:
-            inputs = self._resolve(self.source)
-        except Exception:
-            inputs = []
+        if self.source_override:
+            inputs = list(self.source_override)
+            resolved_items = [{"url": item, "title": item, "duration": None,
+                               "thumbnail": ""} for item in inputs]
+        else:
+            try:
+                resolved_items, self._resolve_how = channels.resolve_source_details(
+                    self.source)
+                inputs = [item["url"] for item in resolved_items]
+            except Exception as exc:  # noqa: BLE001
+                self.failed.emit(f"could not resolve source: {exc}")
+                return
         if not inputs:
             # not a channel/video list — treat as a generic batch source
             # (URL, URL-list file, feed, sitemap or folder)
@@ -1086,6 +1013,12 @@ class _ChannelWorker(QThread):
                 "no inputs found — paste a channel/playlist URL, video "
                 "URLs/IDs, a URL list, feed, sitemap or folder")
             return
+        if not resolved_items:
+            resolved_items = [{"url": item, "title": item, "duration": None,
+                           "thumbnail": ""} for item in inputs]
+        metadata_by_url = {str(item.get("url") or ""): item
+                           for item in resolved_items}
+        self.resolved.emit(resolved_items)
         total = len(inputs)
         self.logline.emit(
             f"resolved {total} item(s) via "
@@ -1094,6 +1027,7 @@ class _ChannelWorker(QThread):
         collected: list[Document] = []
         attempted = [0]
         fetch_calls: dict[str, int] = {}
+        saved_details: dict[str, str] = {}
 
         def storer(doc: Document):
             collected.append(doc)
@@ -1107,14 +1041,13 @@ class _ChannelWorker(QThread):
                 fname = ""
             words = len((doc.text or "").split())
             self.item_stage.emit(item, "cleaned — writing file")
-            self.item_saved.emit(
+            saved_details[item] = (
                 f"{doc.title or doc.id}  ·  {fname}  ·  "
                 f"{len(doc.blocks)} blocks, {words} words{elapsed}")
             return doc.id, True
 
-        @staticmethod
-        def _current_item_for(doc: Document) -> str:
-            return getattr(doc, "source_url", None) or getattr(doc, "url", "") or ""
+        def on_saved(item: str, _doc: Document) -> None:
+            self.item_saved.emit(item, saved_details[item])
 
         def fetch(item: str) -> Document:
             n = fetch_calls[item] = fetch_calls.get(item, 0) + 1
@@ -1130,6 +1063,11 @@ class _ChannelWorker(QThread):
             except Exception as exc:  # noqa: BLE001
                 self.item_failed.emit(item, f"{type(exc).__name__}: {exc}")
                 raise
+            metadata = metadata_by_url.get(item, {})
+            if metadata.get("channel"):
+                doc.extra["channel"] = metadata["channel"]
+            if metadata.get("playlist"):
+                doc.extra["playlist"] = metadata["playlist"]
             doc.extra["tfcc_fetch_t0"] = time.monotonic()
             self.item_stage.emit(
                 item, f"fetched — {len(doc.blocks)} blocks, "
@@ -1157,6 +1095,7 @@ class _ChannelWorker(QThread):
                 workers=self.workers, interval=self.interval,
                 retries=self.retries, force=self.force,
                 cancel=lambda: self._cancelled,
+                on_saved=on_saved,
             )
             # batch save: everything lands in the library at the end
             saved = dup = 0
@@ -1164,12 +1103,26 @@ class _ChannelWorker(QThread):
                 doc_id, is_new = lib.add(doc)
                 if self.collection:
                     lib.add_to_collection(self.collection, doc_id)
+                playlist = str(doc.extra.get("playlist") or "")
+                lib.tag(doc_id, *channels.automatic_tags(
+                    source_name=doc.source_name, playlist=playlist,
+                    collection=self.collection))
                 saved += 1 if is_new else 0
                 dup += 0 if is_new else 1
             # combined citations file
             cite_path = Path(self.out_dir) / f"citations-{self.style}.txt"
             try:
-                lines = [session.citation(d, self.style)[0] for d in collected]
+                citation_docs: dict[str, Document] = {}
+                for entry in manifest.entries.values():
+                    if entry.status != "done" or not entry.doc_id:
+                        continue
+                    try:
+                        citation_docs[entry.doc_id] = lib.get(entry.doc_id)
+                    except KeyError:
+                        self.logline.emit(
+                            f"citation skipped for missing library document {entry.doc_id}")
+                lines = [session.citation(doc, self.style)[0]
+                         for doc in citation_docs.values()]
                 cite_path.write_text(
                     "\n\n".join(lines), encoding="utf-8")
                 self.logline.emit(f"citations ({self.style}) → {cite_path}")
@@ -3552,6 +3505,42 @@ class _ChannelPage(QWidget):
         row.addWidget(self.source_edit, 1)
         layout.addLayout(row)
 
+        overview_label = QLabel("Channel and playlist overview")
+        overview_label.setStyleSheet("font-weight: 600")
+        layout.addWidget(overview_label)
+        self.overview = QTableWidget(0, 5)
+        self.overview.setHorizontalHeaderLabels(
+            ["Source", "Videos", "Done", "Failed", "Last run"])
+        self.overview.setMaximumHeight(shell.ui.s(112))
+        self.overview.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.overview.cellDoubleClicked.connect(self._select_subscription)
+        layout.addWidget(self.overview)
+
+        source_actions = QHBoxLayout()
+        source_actions.addWidget(QLabel("Refresh subscriptions every"))
+        self.schedule_hours = QSpinBox()
+        self.schedule_hours.setRange(1, 24 * 30)
+        self.schedule_hours.setValue(int(shell.prefs.get(
+            "tfcc.channel_schedule_hours", 24)))
+        self.schedule_hours.valueChanged.connect(self._schedule_hours_changed)
+        source_actions.addWidget(self.schedule_hours)
+        source_actions.addWidget(QLabel("hours"))
+        self.schedule_cb = QCheckBox("Schedule new-video checks")
+        self.schedule_cb.setChecked(bool(shell.prefs.get(
+            "tfcc.channel_schedule_enabled", False)))
+        self.schedule_cb.toggled.connect(self._schedule_toggled)
+        self.schedule_cb.setToolTip(
+            "Resolve saved subscriptions periodically; the run manifest skips old videos.")
+        source_actions.addWidget(self.schedule_cb)
+        self.subscribe_btn = QPushButton("Save subscription")
+        self.subscribe_btn.clicked.connect(self._save_subscription)
+        source_actions.addWidget(self.subscribe_btn)
+        self.remove_subscription_btn = QPushButton("Remove selected")
+        self.remove_subscription_btn.clicked.connect(self._remove_subscription)
+        source_actions.addWidget(self.remove_subscription_btn)
+        source_actions.addStretch(1)
+        layout.addLayout(source_actions)
+
         row2 = QHBoxLayout()
         row2.setSpacing(shell.ui.s(8))
         row2.addWidget(QLabel("Output folder:"))
@@ -3607,6 +3596,21 @@ class _ChannelPage(QWidget):
         opts.addStretch(1)
         layout.addLayout(opts)
 
+        preset_row = QHBoxLayout()
+        preset_row.addWidget(QLabel("Saved preset:"))
+        self.saved_preset_combo = _SquircleCombo(shell.ui)
+        self.saved_preset_combo.currentIndexChanged.connect(self._apply_preset)
+        preset_row.addWidget(self.saved_preset_combo)
+        self.preset_name_edit = QLineEdit()
+        self.preset_name_edit.setPlaceholderText("Name this preset")
+        self.preset_name_edit.setMaximumWidth(shell.ui.s(190))
+        preset_row.addWidget(self.preset_name_edit)
+        self.save_preset_btn = QPushButton("Save preset")
+        self.save_preset_btn.clicked.connect(self._save_preset)
+        preset_row.addWidget(self.save_preset_btn)
+        preset_row.addStretch(1)
+        layout.addLayout(preset_row)
+
         # row 2: pacing + actions
         pace = QHBoxLayout()
         pace.setSpacing(shell.ui.s(8))
@@ -3658,12 +3662,99 @@ class _ChannelPage(QWidget):
         self.status_label.setMaximumHeight(shell.ui.s(20))
         layout.addWidget(self.status_label)
 
+        self.run_tabs = QTabWidget()
+        dashboard_page = QWidget()
+        dashboard_layout = QVBoxLayout(dashboard_page)
+        dashboard_layout.setContentsMargins(0, 0, 0, 0)
+        recover = QHBoxLayout()
+        self.retry_selected_btn = QPushButton("Retry selected")
+        self.retry_selected_btn.clicked.connect(self._retry_selected)
+        recover.addWidget(self.retry_selected_btn)
+        self.retry_failed_btn = QPushButton("Retry failed")
+        self.retry_failed_btn.clicked.connect(self._retry_failed)
+        recover.addWidget(self.retry_failed_btn)
+        self.resume_btn = QPushButton("Resume run")
+        self.resume_btn.clicked.connect(self._resume_run)
+        recover.addWidget(self.resume_btn)
+        self.view_error_btn = QPushButton("View error")
+        self.view_error_btn.clicked.connect(self._view_error)
+        recover.addWidget(self.view_error_btn)
+        recover.addStretch(1)
+        dashboard_layout.addLayout(recover)
+        self.dashboard = QTableWidget(0, 7)
+        self.dashboard.setHorizontalHeaderLabels(
+            ["Use", "Thumbnail", "Title", "Duration", "Status", "Error", "URL"])
+        self.dashboard.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.dashboard.itemChanged.connect(self._queue_item_changed)
+        dashboard_layout.addWidget(self.dashboard, 1)
         self.results = QPlainTextEdit()
         self.results.setReadOnly(True)
-        self.results.setPlaceholderText("Broadcast log appears here…")
+        self.results.setMaximumHeight(shell.ui.s(96))
+        self.results.setPlaceholderText("Run details and export messages…")
+        dashboard_layout.addWidget(self.results)
+        self.run_tabs.addTab(dashboard_page, "Video queue and run dashboard")
+
+        saved_page = QWidget()
+        saved_layout = QVBoxLayout(saved_page)
+        saved_layout.setContentsMargins(0, 0, 0, 0)
+        filter_row = QHBoxLayout()
+        self.filter_source = QLineEdit()
+        self.filter_source.setPlaceholderText("Source")
+        filter_row.addWidget(self.filter_source)
+        self.filter_after = QLineEdit()
+        self.filter_after.setPlaceholderText("From date (YYYY-MM-DD)")
+        filter_row.addWidget(self.filter_after)
+        self.filter_before = QLineEdit()
+        self.filter_before.setPlaceholderText("To date (YYYY-MM-DD)")
+        filter_row.addWidget(self.filter_before)
+        self.filter_status = _SquircleCombo(shell.ui)
+        for value in ("", "saved", "failed", "skipped", "fetching", "cleaning"):
+            self.filter_status.addItem(value.title() or "Any status", value)
+        filter_row.addWidget(self.filter_status)
+        self.filter_playlist = QLineEdit()
+        self.filter_playlist.setPlaceholderText("Playlist")
+        filter_row.addWidget(self.filter_playlist)
+        self.filter_collection = QLineEdit()
+        self.filter_collection.setPlaceholderText("Collection")
+        filter_row.addWidget(self.filter_collection)
+        self.filter_keywords = QLineEdit()
+        self.filter_keywords.setPlaceholderText("Keywords")
+        filter_row.addWidget(self.filter_keywords)
+        filter_btn = QPushButton("Filter")
+        filter_btn.clicked.connect(self._apply_filters)
+        filter_row.addWidget(filter_btn)
+        saved_layout.addLayout(filter_row)
+        self.saved_documents = QTableWidget(0, 4)
+        self.saved_documents.setHorizontalHeaderLabels(
+            ["Title", "Source", "Date", "Status"])
+        self.saved_documents.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.saved_documents.cellDoubleClicked.connect(self._open_saved_document)
+        saved_layout.addWidget(self.saved_documents, 1)
+        output_tools = QHBoxLayout()
+        self.markdown_preview_btn = QPushButton("Markdown preview")
+        self.markdown_preview_btn.clicked.connect(self._preview_saved_markdown)
+        output_tools.addWidget(self.markdown_preview_btn)
+        self.open_output_btn = QPushButton("Open output folder")
+        self.open_output_btn.clicked.connect(self._open_output_folder)
+        output_tools.addWidget(self.open_output_btn)
+        self.stats_btn = QPushButton("Corpus stats")
+        self.stats_btn.clicked.connect(self._show_corpus_stats)
+        output_tools.addWidget(self.stats_btn)
+        self.manifest_btn = QPushButton("Export manifest…")
+        self.manifest_btn.clicked.connect(self._export_manifest)
+        output_tools.addWidget(self.manifest_btn)
+        self.citations_btn = QPushButton("Export citations…")
+        self.citations_btn.clicked.connect(self._export_citations)
+        output_tools.addWidget(self.citations_btn)
+        output_tools.addStretch(1)
+        saved_layout.addLayout(output_tools)
+        self.run_tabs.addTab(saved_page, "Filters and output")
+        layout.addWidget(self.run_tabs, 1)
+
         self._item_attempts: dict[str, int] = {}
         self._current_item = ""
-        layout.addWidget(self.results, 1)
+        self._queue: list[dict] = []
+        self._thumbnail_manager = QNetworkAccessManager(self)
         self.clear_btn = QToolButton(self.results)
         self.clear_btn.setObjectName("edgeJumpFab")
         self.clear_btn.setText("Clear")
@@ -3679,6 +3770,380 @@ class _ChannelPage(QWidget):
         self.results.installEventFilter(
             _EdgeJumpFilter(self.results, self.clear_btn, _place_clear))
         _place_clear()
+        self._schedule_timer = QTimer(self)
+        self._schedule_timer.setInterval(60_000)
+        self._schedule_timer.timeout.connect(self._schedule_tick)
+        self._schedule_timer.start()
+        self._load_presets()
+        self._refresh_overview()
+
+    def _queue_item_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() != 0:
+            return
+        url = str(item.data(Qt.ItemDataRole.UserRole) or "")
+        for entry in self._queue:
+            if entry["url"] == url:
+                entry["selected"] = item.checkState() == Qt.CheckState.Checked
+                break
+
+    def _populate_queue(self, entries: list[dict], source: str | None = None) -> None:
+        if source is not None:
+            self._queue_source = source
+        self._queue = [dict(entry, selected=True, status="queued", error="")
+                       for entry in entries]
+        self.dashboard.blockSignals(True)
+        self.dashboard.setRowCount(len(self._queue))
+        for row, entry in enumerate(self._queue):
+            use = QTableWidgetItem()
+            use.setFlags(use.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            use.setCheckState(Qt.CheckState.Checked)
+            use.setData(Qt.ItemDataRole.UserRole, entry["url"])
+            title = QTableWidgetItem(str(entry.get("title") or entry["url"]))
+            duration = entry.get("duration")
+            duration_text = (f"{int(duration) // 60}:{int(duration) % 60:02d}"
+                             if isinstance(duration, (int, float)) else "")
+            duration_item = QTableWidgetItem(duration_text)
+            thumbnail_url = str(entry.get("thumbnail") or "")
+            thumbnail = QTableWidgetItem("Loading…" if thumbnail_url else "—")
+            thumbnail.setToolTip(thumbnail_url)
+            status = QTableWidgetItem("queued")
+            error = QTableWidgetItem("")
+            url = QTableWidgetItem(entry["url"])
+            for cell in (title, duration_item, status, error, url):
+                if thumbnail_url:
+                    cell.setToolTip(f"Thumbnail: {thumbnail_url}")
+            self.dashboard.setItem(row, 0, use)
+            self.dashboard.setItem(row, 1, thumbnail)
+            self.dashboard.setItem(row, 2, title)
+            self.dashboard.setItem(row, 3, duration_item)
+            self.dashboard.setItem(row, 4, status)
+            self.dashboard.setItem(row, 5, error)
+            self.dashboard.setItem(row, 6, url)
+            self.dashboard.setRowHeight(row, 58)
+            if thumbnail_url:
+                reply = self._thumbnail_manager.get(
+                    QNetworkRequest(QUrl(thumbnail_url)))
+                reply.finished.connect(
+                    lambda r=reply, row_index=row, url=thumbnail_url:
+                    self._set_thumbnail(r, row_index, url))
+        self.dashboard.resizeColumnsToContents()
+        self.dashboard.blockSignals(False)
+
+    def _set_thumbnail(self, reply, row: int, thumbnail_url: str) -> None:
+        try:
+            item = (self.dashboard.item(row, 1)
+                    if row < self.dashboard.rowCount() else None)
+            if item is None or item.toolTip() != thumbnail_url:
+                return
+            if reply.error() != QNetworkReply.NetworkError.NoError:
+                item.setText("Unavailable")
+                return
+            data = bytes(reply.readAll())
+            pixmap = QPixmap()
+            if pixmap.loadFromData(data):
+                item.setText("")
+                item.setIcon(QIcon(pixmap.scaled(
+                    96, 54, Qt.AspectRatioMode.KeepAspectRatio,
+                    Qt.TransformationMode.SmoothTransformation)))
+            else:
+                item.setText("Unavailable")
+        finally:
+            reply.deleteLater()
+
+    def _queue_row(self, url: str) -> int:
+        for row in range(self.dashboard.rowCount()):
+            item = self.dashboard.item(row, 0)
+            if item and item.data(Qt.ItemDataRole.UserRole) == url:
+                return row
+        return -1
+
+    def _set_queue_status(self, url: str, status: str, error: str = "") -> None:
+        row = self._queue_row(url)
+        if row < 0:
+            return
+        self.dashboard.item(row, 4).setText(status)
+        self.dashboard.item(row, 5).setText(error)
+        for entry in self._queue:
+            if entry["url"] == url:
+                entry["status"] = status
+                entry["error"] = error
+                break
+
+    def _refresh_overview(self) -> None:
+        subscriptions = channels.list_subscriptions(self.shell.library())
+        self.overview.setRowCount(len(subscriptions))
+        for row, subscription in enumerate(subscriptions):
+            stats = channels.manifest_overview(
+                subscription.get("manifest") or
+                (Path(subscription.get("out_dir") or self.out_edit.text())
+                 / "channel-manifest.json"))
+            values = (
+                subscription.get("name") or subscription["source"],
+                str(stats["videos"]), str(stats["done"]), str(stats["failed"]),
+                stats["last_run"] or "—",
+            )
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                cell.setToolTip(subscription["source"])
+                self.overview.setItem(row, column, cell)
+            self.overview.item(row, 0).setData(
+                Qt.ItemDataRole.UserRole, subscription["source"])
+        self.overview.resizeColumnsToContents()
+
+    def _select_subscription(self, row: int, _column: int) -> None:
+        item = self.overview.item(row, 0)
+        if item:
+            self.source_edit.setPlainText(
+                str(item.data(Qt.ItemDataRole.UserRole) or item.text()))
+
+    def _save_subscription(self) -> None:
+        source = self.source_edit.toPlainText().strip()
+        out_dir = self.out_edit.text().strip()
+        if not source or not out_dir:
+            self.shell.set_status("Enter a source and output folder first", 4000)
+            return
+        manifest_path = str(Path(out_dir) / "channel-manifest.json")
+        metadata = self._queue[0] if self._queue and \
+            getattr(self, "_queue_source", "") == source else {}
+        channels.save_subscription(
+            self.shell.library(), source,
+            name=(metadata.get("playlist") or metadata.get("channel") or source),
+            interval_hours=self.schedule_hours.value(),
+            manifest=manifest_path, out_dir=out_dir)
+        self.schedule_cb.setChecked(True)
+        self._refresh_overview()
+        self.shell.set_status("Channel subscription saved", 3000)
+
+    def _remove_subscription(self) -> None:
+        row = self.overview.currentRow()
+        item = self.overview.item(row, 0) if row >= 0 else None
+        source = str(item.data(Qt.ItemDataRole.UserRole) or "") if item else ""
+        if not source:
+            self.shell.set_status("Select a subscription first", 3000)
+            return
+        channels.delete_subscription(self.shell.library(), source)
+        self._refresh_overview()
+        self.shell.set_status("Channel subscription removed", 3000)
+
+    def _schedule_toggled(self, enabled: bool) -> None:
+        self.shell.prefs.set("tfcc.channel_schedule_enabled", enabled)
+        self.shell.prefs.set(
+            "tfcc.channel_schedule_hours", self.schedule_hours.value())
+
+    def _schedule_hours_changed(self, hours: int) -> None:
+        self.shell.prefs.set("tfcc.channel_schedule_hours", hours)
+
+    def _load_presets(self) -> None:
+        presets = channels.list_presets(self.shell.library())
+        self.saved_preset_combo.blockSignals(True)
+        self.saved_preset_combo.clear()
+        self.saved_preset_combo.addItem("Select saved preset", "")
+        for preset in presets:
+            self.saved_preset_combo.addItem(preset["name"], preset["name"])
+        self.saved_preset_combo.blockSignals(False)
+
+    def _save_preset(self) -> None:
+        name = self.preset_name_edit.text().strip()
+        params = {
+            "preset": str(self.preset_combo.currentData() or "default"),
+            "style": str(self.style_combo.currentData() or "apa"),
+            "fmt": str(self.fmt_combo.currentData() or "md"),
+            "interval": self.interval_spin.value(),
+            "retries": self.retries_spin.value(),
+            "workers": self.workers_spin.value(),
+            "collection": self.collection_edit.text().strip(),
+            "out_dir": self.out_edit.text().strip(),
+        }
+        try:
+            channels.save_preset(self.shell.library(), name, params)
+        except ValueError as exc:
+            self.shell.set_status(str(exc), 4000)
+            return
+        self._load_presets()
+        index = self.saved_preset_combo.findData(name)
+        self.saved_preset_combo.setCurrentIndex(index)
+        self.shell.set_status(f"Saved preset '{name}'", 3000)
+
+    def _apply_preset(self, _index: int) -> None:
+        name = self.saved_preset_combo.currentData()
+        if not name:
+            return
+        params = self.shell.library().kv_get(channels.PRESET_PREFIX + str(name))
+        if not params:
+            return
+        import json
+        settings = json.loads(params)
+        for combo, key in ((self.preset_combo, "preset"),
+                           (self.style_combo, "style"), (self.fmt_combo, "fmt")):
+            index = combo.findData(settings[key])
+            if index >= 0:
+                combo.setCurrentIndex(index)
+        self.interval_spin.setValue(float(settings["interval"]))
+        self.retries_spin.setValue(int(settings["retries"]))
+        self.workers_spin.setValue(int(settings["workers"]))
+        self.collection_edit.setText(settings["collection"])
+        self.out_edit.setText(settings["out_dir"])
+
+    def _apply_filters(self) -> None:
+        manifest_path = Path(self.out_edit.text().strip()) / "channel-manifest.json"
+        statuses: dict[str, str] = {}
+        manifest = corpus.Manifest(manifest_path)
+        for url, entry in manifest.entries.items():
+            statuses[url] = {"done": "saved", "failed": "failed"}.get(
+                entry.status, entry.status)
+        try:
+            rows = channels.filter_documents(
+                self.shell.library(), source=self.filter_source.text().strip(),
+                after=self.filter_after.text().strip(),
+                before=self.filter_before.text().strip(),
+                status=str(self.filter_status.currentData() or ""),
+                playlist=self.filter_playlist.text().strip(),
+                collection=self.filter_collection.text().strip(),
+                keywords=self.filter_keywords.text().strip(), statuses=statuses)
+        except ValueError as exc:
+            self.shell.set_status(f"Could not filter documents: {exc}", 5000)
+            return
+        self.saved_documents.setRowCount(len(rows))
+        for row, doc in enumerate(rows):
+            values = (doc.get("title") or "(untitled)",
+                      doc.get("source_name") or doc.get("source_type") or "",
+                      doc.get("published") or doc.get("retrieved") or "",
+                      doc.get("status") or "saved")
+            for column, value in enumerate(values):
+                cell = QTableWidgetItem(str(value))
+                if column == 0:
+                    cell.setData(Qt.ItemDataRole.UserRole, doc["id"])
+                self.saved_documents.setItem(row, column, cell)
+        self.saved_documents.resizeColumnsToContents()
+
+    def _selected_saved_id(self) -> str | None:
+        row = self.saved_documents.currentRow()
+        if row < 0 or self.saved_documents.item(row, 0) is None:
+            return None
+        doc_id = self.saved_documents.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        return str(doc_id) if doc_id else None
+
+    def _open_saved_document(self, row: int, _column: int) -> None:
+        doc_id = self.saved_documents.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if doc_id:
+            self.shell._load_note(str(doc_id))
+
+    def _preview_saved_markdown(self) -> None:
+        doc_id = self._selected_saved_id()
+        if not doc_id:
+            self.shell.set_status("Select a saved document first", 3000)
+            return
+        doc = self.shell.library().get(doc_id)
+        preview = QTextBrowser()
+        preview.setMarkdown(session.render(doc, style=self.style_combo.currentData()))
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Generated Markdown preview")
+        dialog.resize(self.shell.ui.s(820), self.shell.ui.s(620))
+        dialog_layout = QVBoxLayout(dialog)
+        dialog_layout.addWidget(preview)
+        dialog.exec()
+
+    def _open_output_folder(self) -> None:
+        path = Path(self.out_edit.text().strip()).expanduser()
+        path.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+
+    def _show_corpus_stats(self) -> None:
+        stats = channels.manifest_overview(
+            Path(self.out_edit.text().strip()) / "channel-manifest.json")
+        count = len(self.shell.library().list())
+        QMessageBox.information(
+            self, "Corpus statistics",
+            f"Library documents: {count}\nVideos in manifest: {stats['videos']}\n"
+            f"Completed: {stats['done']}\nFailed: {stats['failed']}\n"
+            f"Completion: {stats['completion']:.0%}\n"
+            f"Last run: {stats['last_run'] or '—'}")
+
+    def _open_manifest(self) -> None:
+        path = Path(self.out_edit.text().strip()) / "channel-manifest.json"
+        if path.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:
+            self.shell.set_status("No manifest exists for this output folder", 3000)
+
+    def _open_citations(self) -> None:
+        path = Path(self.out_edit.text().strip()) / (
+            f"citations-{self.style_combo.currentData() or 'apa'}.txt")
+        if path.exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:
+            self.shell.set_status("No citations export exists for this output folder", 3000)
+
+    def _export_file(self, source: Path, title: str) -> None:
+        if not source.exists():
+            self.shell.set_status(f"No {title.lower()} exists for this output folder", 3000)
+            return
+        destination, _ = QFileDialog.getSaveFileName(
+            self, f"Export {title}", str(source), "All files (*)")
+        if destination:
+            Path(destination).write_bytes(source.read_bytes())
+
+    def _export_manifest(self) -> None:
+        self._export_file(Path(self.out_edit.text().strip()) /
+                          "channel-manifest.json", "Manifest")
+
+    def _export_citations(self) -> None:
+        self._export_file(
+            Path(self.out_edit.text().strip()) /
+            f"citations-{self.style_combo.currentData() or 'apa'}.txt",
+            "Citations")
+
+    def _selected_queue_urls(self, status: str | None = None) -> list[str]:
+        return [entry["url"] for entry in self._queue
+                if entry.get("selected") and
+                (status is None or entry.get("status") == status)]
+
+    def _retry_selected(self) -> None:
+        urls = self._selected_queue_urls()
+        if urls:
+            self._run(source_override=urls)
+        else:
+            self.shell.set_status("Select one or more videos first", 3000)
+
+    def _retry_failed(self) -> None:
+        failed = [entry["url"] for entry in self._queue
+                  if entry.get("status") == "failed"]
+        if failed:
+            self._run(source_override=failed)
+        else:
+            self.shell.set_status("There are no failed videos to retry", 3000)
+
+    def _resume_run(self) -> None:
+        self._run(selected_only=False)
+
+    def _view_error(self) -> None:
+        row = self.dashboard.currentRow()
+        error = self.dashboard.item(row, 5).text() if row >= 0 and self.dashboard.item(row, 5) else ""
+        if error:
+            QMessageBox.information(self, "Video error", error)
+        else:
+            self.shell.set_status("Select a failed video to view its error", 3000)
+
+    def _schedule_tick(self) -> None:
+        if not self.schedule_cb.isChecked() or (self._worker and self._worker.isRunning()):
+            return
+        now = datetime.now()
+        for subscription in channels.list_subscriptions(self.shell.library()):
+            source = subscription["source"]
+            last = self.shell.library().kv_get("channel-last-run:" + source, "")
+            try:
+                last_time = datetime.fromisoformat(last) if last else None
+            except ValueError:
+                last_time = None
+            due = (last_time is None or
+                   now - last_time >= timedelta(hours=int(subscription["interval_hours"])))
+            if not due:
+                continue
+            self._scheduled_source = source
+            self._run(source_text=source,
+                      out_dir=subscription.get("out_dir") or self.out_edit.text().strip(),
+                      selected_only=False)
+            break
 
     def _browse_out(self) -> None:
         path = QFileDialog.getExistingDirectory(self, "Output folder")
@@ -3693,28 +4158,49 @@ class _ChannelPage(QWidget):
         self.status_label.setText("Resolving…")
         QApplication.processEvents()
         try:
-            probe = _ChannelWorker(self.shell, source, "/tmp",
-                                   preset="default", style="apa", fmt="md",
-                                   interval=0, retries=0, workers=1,
-                                   collection="",
-                                   library_path=self.shell.library_path())
-            urls = probe._resolve(source)
+            items, method = channels.resolve_source_details(source)
         except Exception as exc:  # noqa: BLE001
             self.status_label.setText(f"Resolve failed: {exc}")
             return
+        self._populate_queue(items, source)
         self.status_label.setText(
-            f"{len(urls)} video(s) found" if urls else "No videos found")
-        self.progress.setRange(0, max(len(urls), 1))
+            f"{len(items)} video(s) found via {method}" if items else "No videos found")
+        self.progress.setRange(0, max(len(items), 1))
         self.progress.setValue(0)
 
-    def _run(self) -> None:
-        source = self.source_edit.toPlainText().strip()
-        out_dir = self.out_edit.text().strip()
+    def _on_resolved(self, entries: list[dict]) -> None:
+        urls = [entry["url"] for entry in entries]
+        current = [entry["url"] for entry in self._queue]
+        if not urls or all(url in current for url in urls):
+            return
+        self._populate_queue(entries, getattr(self, "_active_source", ""))
+
+    def _run(self, source_override: list[str] | None = None, *,
+             source_text: str | None = None, out_dir: str | None = None,
+             selected_only: bool = True) -> None:
+        source = (source_text if source_text is not None
+                  else self.source_edit.toPlainText().strip())
+        out_dir = out_dir if out_dir is not None else self.out_edit.text().strip()
         if not source or not out_dir:
             self.shell.set_status("Channel needs a source and an output folder", 4000)
             return
         if self._worker is not None and self._worker.isRunning():
             return
+        if (source_override is None and selected_only and self._queue and
+                source == getattr(self, "_queue_source", "")):
+            source_override = self._selected_queue_urls()
+            if not source_override:
+                self.shell.set_status("Select one or more videos first", 3000)
+                return
+        if source_override is not None:
+            for url in source_override:
+                self._set_queue_status(url, "queued")
+        self._active_manifest_path = Path(out_dir) / "channel-manifest.json"
+        self._active_source = source
+        self._active_out_dir = out_dir
+        self._active_collection = self.collection_edit.text().strip()
+        self._active_style = str(self.style_combo.currentData() or "apa")
+        self._active_format = str(self.fmt_combo.currentData() or "md")
         # persist every setting so the next run/instance restores them
         for _k, _v in (
             ("tfcc.channel_out", self.out_edit.text().strip()),
@@ -3724,6 +4210,8 @@ class _ChannelPage(QWidget):
             ("tfcc.channel_fmt", str(self.fmt_combo.currentData() or "md")),
             ("tfcc.interval", self.interval_spin.value()),
             ("tfcc.retries", self.retries_spin.value()),
+            ("tfcc.channel_schedule_enabled", self.schedule_cb.isChecked()),
+            ("tfcc.channel_schedule_hours", self.schedule_hours.value()),
         ):
             try:
                 self.shell.prefs.set(_k, _v)
@@ -3748,8 +4236,10 @@ class _ChannelPage(QWidget):
             library_path=self.shell.library_path(),
             workers=self.workers_spin.value(),
             force=self.force_cb.isChecked(),
+            source_override=source_override,
         )
         self._worker.started.connect(self._on_started)
+        self._worker.resolved.connect(self._on_resolved)
         self._worker.progressed.connect(self._on_progress)
         self._worker.item_stage.connect(self._on_item_stage)
         self._worker.item_saved.connect(self._on_item_saved)
@@ -3766,16 +4256,16 @@ class _ChannelPage(QWidget):
         self.run_loader.start()
         self.results.appendPlainText(
             f"── channel run ──\n"
-            f"source: {self.source_edit.toPlainText().strip()}\n"
+            f"source: {getattr(self, '_active_source', self.source_edit.toPlainText().strip())}\n"
             f"preset: {self.preset_combo.currentData()}   "
-            f"style: {self.style_combo.currentData()}   "
-            f"format: {self.fmt_combo.currentData()}   "
-            f"collection: {self.collection_edit.text().strip() or '-'}\n"
+            f"style: {getattr(self, '_active_style', self.style_combo.currentData())}   "
+            f"format: {getattr(self, '_active_format', self.fmt_combo.currentData())}   "
+            f"collection: {getattr(self, '_active_collection', self.collection_edit.text().strip()) or '-'}\n"
             f"interval: {self.interval_spin.value()}s   "
             f"retries: {self.retries_spin.value()}   "
             f"workers: {self.workers_spin.value()}   "
             f"re-run done: {'yes' if self.force_cb.isChecked() else 'no'}\n"
-            f"output: {self.out_edit.text().strip()}\n"
+            f"output: {getattr(self, '_active_out_dir', self.out_edit.text().strip())}\n"
             f"videos: {total}\n")
 
     def _on_logline(self, text: str) -> None:
@@ -3784,16 +4274,29 @@ class _ChannelPage(QWidget):
     def _on_progress(self, attempted: int, total: int, item: str) -> None:
         self.progress.setValue(min(attempted, total))
         self.status_label.setText(f"{attempted}/{total}: {item}")
+        self._current_item = item
+        self._set_queue_status(item, "fetching")
         self.results.appendPlainText(f"→ [{attempted}/{total}] {item}")
 
     def _on_item_stage(self, item: str, stage: str) -> None:
         self.status_label.setText(stage)
+        if stage.startswith("retry"):
+            status = "fetching"
+        elif stage.startswith("fetched") or stage.startswith("fetching"):
+            status = "fetching"
+        elif stage.startswith("clean"):
+            status = "cleaning"
+        else:
+            status = stage
+        self._set_queue_status(item, status)
         self.results.appendPlainText(f"     {stage}")
 
-    def _on_item_saved(self, detail: str) -> None:
+    def _on_item_saved(self, item: str, detail: str) -> None:
+        self._set_queue_status(item, "saved")
         self.results.appendPlainText(f"     ✓ {detail}")
 
     def _on_item_failed(self, item: str, reason: str) -> None:
+        self._set_queue_status(item, "failed", reason)
         self.results.appendPlainText(f"     ✗ {item}\n       {reason}")
 
     def _on_finished(self, report, docs) -> None:
@@ -3808,17 +4311,29 @@ class _ChannelPage(QWidget):
             f"Skipped: {report.skipped}   Duplicates: {report.duplicates}   "
             f"({elapsed / 60:.1f} min)",
             f"Saved {n} document(s) to the library"
-            + (f" (collection: {self.collection_edit.text().strip()})"
-               if self.collection_edit.text().strip() else ""),
-            f"Files + citations-{self.style_combo.currentData()}.txt "
-            f"→ {self.out_edit.text().strip()}",
+            + (f" (collection: {self._active_collection})"
+               if getattr(self, "_active_collection", "") else ""),
+            f"Files + citations-{getattr(self, '_active_style', 'apa')}.txt "
+            f"→ {getattr(self, '_active_out_dir', self.out_edit.text().strip())}",
         ]
         for item, reason in report.failures:
+            self._set_queue_status(item, "failed", reason)
             lines.append(f"FAILED {item}: {reason}")
+        manifest = corpus.Manifest(
+            getattr(self, "_active_manifest_path",
+                    Path(self.out_edit.text().strip()) / "channel-manifest.json"))
+        for entry in self._queue:
+            if (entry["status"] == "queued" and
+                    manifest.entries.get(entry["url"]) and
+                    manifest.entries[entry["url"]].status == "done"):
+                self._set_queue_status(entry["url"], "skipped")
         self.results.appendPlainText("\n" + "\n".join(lines))
         self.status_label.setText(lines[0])
         self.run_btn.setEnabled(True)
+        self.cancel_btn.setVisible(False)
         self._worker = None
+        self._finish_scheduled_run()
+        self._refresh_overview()
         lib_page = self.shell.findChild(_LibraryPage)
         if lib_page is not None:
             lib_page.refresh()
@@ -3850,6 +4365,16 @@ class _ChannelPage(QWidget):
         self.results.appendPlainText(f"ERROR: {message}")
         self.run_btn.setEnabled(True)
         self.cancel_btn.setVisible(False)
+        self._finish_scheduled_run()
+        self._refresh_overview()
+
+    def _finish_scheduled_run(self) -> None:
+        source = getattr(self, "_scheduled_source", None)
+        if source:
+            self.shell.library().kv_set(
+                "channel-last-run:" + source,
+                datetime.now().isoformat(timespec="seconds"))
+            self._scheduled_source = None
 
 
 # ---------------------------------------------------------------------------
@@ -4779,7 +5304,9 @@ class StudioWindow(_Shell):
             ("tfcc.ollama_url", ""), ("tfcc.ollama_model", ""),
             ("tfcc.allow_remote_models", False), ("tfcc.polish_threshold", 0.0),
             ("tfcc.channel_out", ""), ("tfcc.channel_preset", ""),
-            ("tfcc.channel_style", ""), ("tfcc.channel_collection", ""), ("tfcc.channel_fmt", "md"), ("tfcc.font_family", ""),
+            ("tfcc.channel_style", ""), ("tfcc.channel_collection", ""),
+            ("tfcc.channel_fmt", "md"), ("tfcc.channel_schedule_enabled", False),
+            ("tfcc.channel_schedule_hours", 24), ("tfcc.font_family", ""),
         ):
             try:
                 self.prefs.register(_k, _d)

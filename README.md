@@ -57,6 +57,16 @@ remain the CLI and legacy core API entry points. The existing JSON conversation
 and notes formats, TFCC library schema, provider integrations, and user data
 locations were not changed by the layout refactor.
 
+The **All Channels** workspace resolves channel handles, channel/playlist URLs,
+RSS feeds, pasted URL/ID lists, and local folders into a selectable video queue.
+It shows available title, duration, and thumbnail metadata, tracks each item
+through fetching and saving, and keeps resumable failures in the output
+manifest. Named run presets and subscriptions are stored in the selected TFCC
+library; scheduled subscription checks run while Studio is open and skip videos
+already completed in the manifest. The workspace also provides source/date/
+status/playlist/collection/keyword filters, automatic collection/source tags,
+Markdown preview, corpus statistics, and manifest/citation exports.
+
 ## CLI
 
 `python -m tfcc --help` lists all commands. Common operations include:

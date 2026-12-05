@@ -472,6 +472,27 @@ class Batch(unittest.TestCase):
         self.assertIn("access denied", index)
         self.assertIn("## Documents", index)
 
+    def test_on_saved_runs_after_output_and_manifest_are_committed(self):
+        item = "https://x.test/saved"
+        out = self.dir / "out"
+        manifest = self.manifest()
+        observed = []
+
+        def on_saved(saved_item, saved_doc):
+            entry = manifest.entries[saved_item]
+            observed.append((saved_item, saved_doc.title,
+                             (out / entry.output).exists(), entry.status))
+
+        report = corpus.run_batch(
+            [item], manifest=manifest,
+            fetcher=lambda value: doc(
+                source_url=value, raw_hash=content_hash(value),
+                blocks=[Block("paragraph", "saved transcript")]),
+            out_dir=out, workers=1, interval=0, on_saved=on_saved,
+            sleep=lambda _seconds: None)
+        self.assertEqual(report.done, 1)
+        self.assertEqual(observed, [(item, "Harald Hardrada", True, "done")])
+
     def test_transient_errors_retry_with_backoff(self):
         attempts = {"n": 0}
         sleeps = []
