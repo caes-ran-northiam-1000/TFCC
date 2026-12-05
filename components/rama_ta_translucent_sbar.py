@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 from PySide6.QtCore import (
-    QEvent,
     QEasingCurve,
-    QObject,
     Property,
     QPropertyAnimation,
     QRect,
     Qt,
 )
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QScrollBar
+from PySide6.QtWidgets import QAbstractScrollArea, QScrollBar
 
 
 class RamaTranslucentScrollBar(QScrollBar):
@@ -183,60 +181,3 @@ def create_translucent_scrollbar(
         theme=theme,
         thickness=thickness,
     )
-
-
-def install_translucent_scrollbars_in_tree(root, theme="auto", thickness=9):
-    """Install on every scroll area under a widget tree, retaining native bars on refusal."""
-    areas = ([root] if isinstance(root, QAbstractScrollArea) else
-             root.findChildren(QAbstractScrollArea))
-    installed = []
-    for area in areas:
-        if isinstance(area.verticalScrollBar(), RamaTranslucentScrollBar) and \
-                isinstance(area.horizontalScrollBar(), RamaTranslucentScrollBar):
-            area.verticalScrollBar().set_theme(theme)
-            area.horizontalScrollBar().set_theme(theme)
-            area.verticalScrollBar().set_thickness(thickness)
-            area.horizontalScrollBar().set_thickness(thickness)
-            installed.append(area)
-            continue
-        try:
-            install_translucent_scrollbars(area, theme, thickness)
-        except (RuntimeError, TypeError):
-            continue
-        installed.append(area)
-    return installed
-
-
-class _ShownScrollAreaInstaller(QObject):
-    """Apply the theme to scroll areas created after the initial Studio page pass."""
-
-    def __init__(self, app, theme, thickness):
-        super().__init__(app)
-        self.theme = theme
-        self.thickness = thickness
-
-    def eventFilter(self, watched, event):
-        if (event.type() == QEvent.Type.Show and
-                isinstance(watched, QAbstractScrollArea)):
-            try:
-                install_translucent_scrollbars_in_tree(
-                    watched, self.theme, self.thickness)
-            except RuntimeError:
-                pass
-        return False
-
-
-def enable_translucent_scrollbars(app=None, theme="auto", thickness=9):
-    """Watch a Qt application and skin scroll areas when they first become visible."""
-    app = app or QApplication.instance()
-    if app is None:
-        raise RuntimeError("A QApplication must exist before installing scrollbars")
-    installer = getattr(app, "_rama_scrollbar_installer", None)
-    if installer is None:
-        installer = _ShownScrollAreaInstaller(app, theme, thickness)
-        app._rama_scrollbar_installer = installer
-        app.installEventFilter(installer)
-    else:
-        installer.theme = theme
-        installer.thickness = thickness
-    return installer

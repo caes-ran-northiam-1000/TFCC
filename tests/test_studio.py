@@ -69,8 +69,8 @@ class StudioShell(unittest.TestCase):
         scroll_areas = self.win.findChildren(QAbstractScrollArea)
         self.assertTrue(scroll_areas)
         self.assertTrue(all(
-            isinstance(area.verticalScrollBar(), RamaTranslucentScrollBar)
-            and isinstance(area.horizontalScrollBar(), RamaTranslucentScrollBar)
+            not isinstance(area.verticalScrollBar(), RamaTranslucentScrollBar)
+            and not isinstance(area.horizontalScrollBar(), RamaTranslucentScrollBar)
             for area in scroll_areas))
         self.assertGreaterEqual(channel_page.results.minimumHeight(), 120)
 

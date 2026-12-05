@@ -13,21 +13,13 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
     QScrollArea,
-    QTextEdit,
     QWidget,
 )
 
 from components.rama_ta_translucent_sbar import (
     RamaTranslucentScrollBar,
-    enable_translucent_scrollbars,
     install_translucent_scrollbars,
-    install_translucent_scrollbars_in_tree,
 )
-
-
-class _RejectingScrollArea(QScrollArea):
-    def setVerticalScrollBar(self, scroll_bar):
-        raise RuntimeError("custom scrollbar unavailable")
 
 
 class TranslucentScrollBarTests(unittest.TestCase):
@@ -67,36 +59,18 @@ class TranslucentScrollBarTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             install_translucent_scrollbars(QWidget())
 
-    def test_tree_and_late_shown_areas_are_installed(self):
-        root = QWidget()
-        layout_area = QScrollArea(root)
-        installed = install_translucent_scrollbars_in_tree(root)
-        self.assertEqual(installed, [layout_area])
-        self.assertIsInstance(
-            layout_area.verticalScrollBar(), RamaTranslucentScrollBar)
-        self.assertIsInstance(
-            layout_area.horizontalScrollBar(), RamaTranslucentScrollBar)
-
-        enable_translucent_scrollbars(self.app, theme="light", thickness=7)
-        late_area = QTextEdit()
-        late_area.show()
-        self.app.processEvents()
-        self.assertIsInstance(
-            late_area.verticalScrollBar(), RamaTranslucentScrollBar)
-        self.assertIsInstance(
-            late_area.horizontalScrollBar(), RamaTranslucentScrollBar)
-        self.assertEqual(late_area.verticalScrollBar().width(), 7)
-        self.assertFalse(late_area.verticalScrollBar()._is_dark_theme())
-        late_area.close()
-
-    def test_tree_keeps_native_bars_when_an_area_rejects_replacement(self):
-        area = _RejectingScrollArea()
+    def test_native_bars_remain_default_until_explicit_install(self):
+        area = QScrollArea()
         vertical = area.verticalScrollBar()
         horizontal = area.horizontalScrollBar()
+        self.assertNotIsInstance(vertical, RamaTranslucentScrollBar)
+        self.assertNotIsInstance(horizontal, RamaTranslucentScrollBar)
 
-        self.assertEqual(install_translucent_scrollbars_in_tree(area), [])
+        area.show()
+        self.app.processEvents()
         self.assertIs(area.verticalScrollBar(), vertical)
         self.assertIs(area.horizontalScrollBar(), horizontal)
+        area.close()
 
 
 if __name__ == "__main__":

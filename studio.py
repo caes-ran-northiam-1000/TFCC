@@ -78,10 +78,6 @@ if _RAMA_SRC and Path(_RAMA_SRC).is_dir() and _RAMA_SRC not in sys.path:
     sys.path.insert(0, _RAMA_SRC)
 
 from components.squircle import select as squircle_select
-from components.rama_ta_translucent_sbar import (
-    enable_translucent_scrollbars,
-    install_translucent_scrollbars_in_tree,
-)
 try:
     from components.rounded_list import (RoundedItemDelegate, SUBTITLE_ROLE,
                                          colors_for)
@@ -4440,8 +4436,6 @@ class StudioWindow(_Shell):
         super().__init__()
         # The frame Shell has no on_ready hook (that was AppShell); run ours now.
         self.on_ready()
-        install_translucent_scrollbars_in_tree(self)
-        enable_translucent_scrollbars(QApplication.instance())
 
     # -- frame hooks ---------------------------------------------------------
     def _setup_v4(self) -> None:

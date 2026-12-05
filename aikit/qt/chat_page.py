@@ -22,9 +22,6 @@ from ..core.doc_tools import DocumentTools
 from ..core.markdown_renderer import MarkdownRenderer
 from ..core.prompts import CHAT_SUFFIX, build_note_system, build_style
 from ..core.tools import CompositeToolSet
-from components.rama_ta_translucent_sbar import (
-    install_translucent_scrollbars_in_tree,
-)
 from .loader import SvgLoader
 from .runtime import AgentController
 
@@ -464,7 +461,6 @@ class AIChatPage(QWidget):
             self._load_conversation(items[0]["id"])
         else:
             self.new_conversation()
-        install_translucent_scrollbars_in_tree(self)
 
     def bind_editor(self, adapter) -> None:
         """Attach the currently open document so the chat can operate on it via tools."""
