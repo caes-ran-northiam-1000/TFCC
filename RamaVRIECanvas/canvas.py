@@ -24,6 +24,8 @@ class RamaVRIECanvas(QWidget):
         self._engine_started = False
         self._rich_broken = False
         self._fed_md = ""
+        self._fed_html = ""
+        self._chat_mode = False
 
         self._stack = QStackedWidget(self)
         lay = QVBoxLayout(self)
@@ -48,9 +50,13 @@ class RamaVRIECanvas(QWidget):
             from .rich_workspace import RichPage
             self.rich_page = RichPage()
             self.rich_page.actionRequested.connect(self.actionRequested.emit)
+            self.rich_page.event.connect(self._handle_rich_event)
             self._stack.addWidget(self.rich_page)
             if self._fed_md:
-                self.set_markdown(self._fed_md)
+                if self._chat_mode:
+                    self.set_transcript(self._fed_html, self._fed_md)
+                else:
+                    self.set_markdown(self._fed_md)
             else:
                 self._stack.setCurrentWidget(self.browser)
         except Exception:  # noqa: BLE001
@@ -62,9 +68,17 @@ class RamaVRIECanvas(QWidget):
         else:
             QDesktopServices.openUrl(url)
 
+    def _handle_rich_event(self, name: str, data) -> None:
+        if name in ("regenerate", "read_aloud"):
+            action = "regenerate-message" if name == "regenerate" else "read-aloud"
+            message_id = str(data.get("id", "")) if isinstance(data, dict) else ""
+            self.actionRequested.emit(action, message_id)
+
     # -- content ------------------------------------------------------------
     def set_markdown(self, md: str) -> None:
         self._fed_md = md or ""
+        self._fed_html = ""
+        self._chat_mode = False
         # always keep the fallback browser in sync — bulletproof rendering
         doc = QTextDocument()
         doc.setMarkdown(self._fed_md)
@@ -73,6 +87,8 @@ class RamaVRIECanvas(QWidget):
         bar.setValue(bar.maximum())
         if self.rich_page is not None and not self._rich_broken:
             try:
+                self.rich_page._run(
+                    "document.documentElement.classList.remove('chat-mode')")
                 self.rich_page.clear()
                 if self._fed_md.strip():
                     self.rich_page.begin()
@@ -83,6 +99,33 @@ class RamaVRIECanvas(QWidget):
                         "window.scrollTo(0, document.body.scrollHeight)")
                 except Exception:  # noqa: BLE001
                     pass
+                self._stack.setCurrentWidget(self.rich_page)
+                return
+            except Exception:  # noqa: BLE001
+                self._rich_broken = True
+                try:
+                    self._stack.removeWidget(self.rich_page)
+                    self.rich_page.deleteLater()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.rich_page = None
+        self._stack.setCurrentWidget(self.browser)
+
+    def set_transcript(self, html: str, markdown: str) -> None:
+        """Render a chat transcript without the viewer-wide assistant toolbar."""
+        self._fed_md = markdown or ""
+        self._fed_html = html or ""
+        self._chat_mode = True
+        self.browser.setHtml(self._fed_html)
+        if self.rich_page is not None and not self._rich_broken:
+            try:
+                self.rich_page._run(
+                    "document.documentElement.classList.add('chat-mode')")
+                self.rich_page.clear()
+                if self._fed_md.strip():
+                    self.rich_page.begin()
+                    self.rich_page.stream(self._fed_md)
+                    self.rich_page.end()
                 self._stack.setCurrentWidget(self.rich_page)
                 return
             except Exception:  # noqa: BLE001

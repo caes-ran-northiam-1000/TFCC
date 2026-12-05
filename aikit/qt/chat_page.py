@@ -12,7 +12,7 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath,
-    QPalette,
+    QPalette, QTextDocument,
 )
 from PySide6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
@@ -249,6 +249,9 @@ class AIChatPage(QWidget):
         self._edit_message_id = ""
         self._renaming = False
         self._expanded_reasoning: set[str] = set()
+        self._speech_timer = QTimer(self)
+        self._speech_timer.setInterval(500)
+        self._speech_timer.timeout.connect(self._refresh_speech_actions)
         
         # Debounced streaming
         self._debounce_timer = QTimer(self)
@@ -690,13 +693,20 @@ class AIChatPage(QWidget):
         if message.get("role") == "user":
             actions = (("Copy prompt", "copy-prompt"), ("Edit prompt", "edit-prompt"))
         elif message.get("role") == "assistant":
-            actions = (("Copy response", "copy-response"), ("Retry", "retry"))
+            speech_action = self._speech_action()
+            actions = (
+                ("Copy markdown", "copy-markdown"),
+                ("Save .md", "save-markdown"),
+                ("Regenerate", "regenerate-message"),
+                speech_action,
+            )
         else:
             return ""
         links = " · ".join(
             f"[{label}]({self._message_action_uri(action, message_id)})"
             for label, action in actions)
-        return f"\n\n*{links}*"
+        return f"\n\n> {links}" if message.get("role") == "assistant" else (
+            f"\n\n*{links}*")
 
     def _message_actions_html(self, message: dict) -> str:
         message_id = str(message.get("id", ""))
@@ -705,14 +715,29 @@ class AIChatPage(QWidget):
         if message.get("role") == "user":
             actions = (("Copy prompt", "copy-prompt"), ("Edit prompt", "edit-prompt"))
         elif message.get("role") == "assistant":
-            actions = (("Copy response", "copy-response"), ("Retry", "retry"))
+            actions = (
+                ("Copy markdown", "copy-markdown"),
+                ("Save .md", "save-markdown"),
+                ("Regenerate", "regenerate-message"),
+                self._speech_action(),
+            )
         else:
             return ""
         links = " <span>·</span> ".join(
             f'<a href="{escape(self._message_action_uri(action, message_id), quote=True)}">'
             f'{escape(label)}</a>'
             for label, action in actions)
-        return f'<div class="message-actions">{links}</div>'
+        t = squircle_theme.t
+        return (
+            '<div class="message-actions" style="margin-top:10px;padding:7px 9px;'
+            f'border:1px solid {t.border};border-radius:11px;background:{t.hover};">'
+            f'{links}</div>')
+
+    @staticmethod
+    def _speech_action() -> tuple[str, str]:
+        from rama_shell_v5.context_panel import is_speaking
+        return ("Stop", "stop-speaking") if is_speaking() else (
+            "Read Aloud", "read-aloud")
 
     def _connect_transcript_actions(self) -> None:
         action_signal = getattr(self.transcript, "actionRequested", None)
@@ -738,15 +763,21 @@ class AIChatPage(QWidget):
     def _handle_message_action(self, action: str, message_id: str) -> None:
         actions = {
             "copy-prompt": ("user", self._copy_message),
-            "copy-response": ("assistant", self._copy_message),
+            "copy-markdown": ("assistant", self._copy_message),
         }
         if action in actions:
             expected_role, callback = actions[action]
             callback(message_id, expected_role)
+        elif action == "save-markdown":
+            self._save_message_markdown(message_id)
+        elif action == "regenerate-message" and not self._busy:
+            self._regenerate_message(message_id)
+        elif action == "read-aloud":
+            self._read_aloud(message_id)
+        elif action == "stop-speaking":
+            self._stop_speaking()
         elif action == "edit-prompt" and not self._busy:
             self._edit_message(message_id)
-        elif action == "retry" and not self._busy:
-            self._retry_message(message_id)
         elif action == "toggle-reasoning":
             if message_id in self._expanded_reasoning:
                 self._expanded_reasoning.remove(message_id)
@@ -767,8 +798,11 @@ class AIChatPage(QWidget):
         if message:
             from PySide6.QtWidgets import QApplication
             QApplication.clipboard().setText(str(message.get("text", "")))
+            self._show_status(
+                "Copied response Markdown." if role == "assistant"
+                else "Copied prompt.")
 
-    def _retry_message(self, assistant_id: str) -> None:
+    def _regenerate_message(self, assistant_id: str) -> None:
         conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
         messages = conv.get("messages", [])
         assistant_index = next(
@@ -785,6 +819,86 @@ class AIChatPage(QWidget):
             self.kit.conversations.pop_last(self._conversation_id)
             messages.pop()
         self._start_prompt(prompt, append_user=False)
+
+    def _save_message_markdown(self, message_id: str) -> None:
+        conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
+        message = next(
+            (item for item in conv.get("messages", [])
+             if str(item.get("id", "")) == message_id
+             and item.get("role") == "assistant"), None)
+        if message is None:
+            self._show_status("This response is no longer available.", error=True)
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save response as Markdown", "response.md",
+            "Markdown files (*.md)")
+        if not path:
+            self._show_status("Save cancelled.")
+            return
+        if not path.lower().endswith(".md"):
+            path += ".md"
+        try:
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(str(message.get("text", "")))
+        except OSError as exc:
+            self._show_status(f"Could not save response: {exc}", error=True,
+                              timeout_ms=0)
+            return
+        self._show_status(f"Response saved to {path}.")
+
+    def _read_aloud(self, message_id: str) -> None:
+        from rama_shell_v5.context_panel import is_speaking, speak, stop_speaking
+        if is_speaking():
+            stop_speaking()
+            self._speech_timer.stop()
+            self._show_status("Speech stopped.")
+            self._render_current_messages()
+            return
+        conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
+        messages = conv.get("messages", [])
+        message = next(
+            (item for item in messages
+             if str(item.get("id", "")) == message_id
+             and item.get("role") == "assistant"), None)
+        if message is None and not message_id:
+            message = next(
+                (item for item in reversed(messages)
+                 if item.get("role") == "assistant"), None)
+        if message is None:
+            self._show_status("This response is no longer available.", error=True)
+            return
+        document = QTextDocument()
+        document.setMarkdown(str(message.get("text", "")))
+        text = document.toPlainText().strip()
+        if not text:
+            self._show_status("This response has no text to read.")
+            return
+        speak(text)
+        self._speech_timer.start()
+        self._show_status("Reading response aloud.")
+        self._render_current_messages()
+
+    def _stop_speaking(self) -> None:
+        from rama_shell_v5.context_panel import stop_speaking
+        stop_speaking()
+        self._speech_timer.stop()
+        self._show_status("Speech stopped.")
+        self._render_current_messages()
+
+    def _refresh_speech_actions(self) -> None:
+        from rama_shell_v5.context_panel import is_speaking
+        if is_speaking():
+            return
+        self._speech_timer.stop()
+        self._render_current_messages()
+
+    def _render_current_messages(self) -> None:
+        conv = self.kit.conversations.load(self._conversation_id) or {}
+        self._render(
+            conv.get("messages", []),
+            self._stream_text if self._busy else "",
+            self._tool_events if self._busy else [],
+        )
 
     def _on_splitter_moved(self, position: int, _index: int) -> None:
         if not self._sidebar_collapsed and position >= 180:

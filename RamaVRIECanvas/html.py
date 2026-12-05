@@ -122,7 +122,8 @@ pre.term{font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;background:#0d0d10
 .overlay img.big{max-width:100%;max-height:78vh;display:block;margin:0 auto}
 .streaming .content>.blk.txt:last-child>:last-child::after{content:"";display:inline-block;width:.5em;height:1.05em;margin-left:3px;vertical-align:-.15em;background:var(--accent);border-radius:3px;animation:blink 1s steps(2) infinite}
 @keyframes blink{50%{opacity:0}}
-.mactions{display:flex;gap:6px;margin-top:10px;opacity:0;transition:opacity .2s}.msg:hover .mactions{opacity:1}
+.mactions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;padding:6px 8px;border:1px solid var(--border);border-radius:12px;background:var(--card);width:max-content;max-width:100%;opacity:0;transition:opacity .2s}.msg:hover .mactions{opacity:1}
+.chat-mode .msg.assistant .mactions{display:none!important}
 #jump{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.25);background:var(--bg)}
 @media print{.mactions,.actions,#jump,.filter{display:none!important}.art{break-inside:avoid}.body.collapsed{max-height:none}.body.collapsed::after{display:none}}
 </style>
@@ -633,7 +634,7 @@ class Msg{
     if(this.role==="system"||$(".mactions",this.root))return;
     const a=el("div","mactions"),c=el("button","btn","Copy markdown"),s=el("button","btn","Save .md");c.type=s.type="button";
     c.onclick=()=>copyText(this.raw,c);s.onclick=()=>saveText(this.raw,"message.md","text/markdown");a.append(c,s);
-    if(HAS_PY()){const r=el("button","btn","Regenerate");r.type="button";r.onclick=()=>emitPy("regenerate",{id:this.id});a.append(r)}
+    if(HAS_PY()){const r=el("button","btn","Regenerate"),l=el("button","btn","Read Aloud");r.type=l.type="button";r.onclick=()=>emitPy("regenerate",{id:this.id});l.onclick=()=>emitPy("read_aloud",{id:this.id});a.append(r,l)}
     this.root.append(a);if(!quiet)emitPy("message_done",{id:this.id,markdown:this.raw});
   }
 }

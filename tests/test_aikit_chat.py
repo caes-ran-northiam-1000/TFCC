@@ -17,6 +17,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTextBrowser
 
 from RamaVRIECanvas import RamaVRIECanvas
+from RamaVRIECanvas.html import TEMPLATE
 from aikit import AIKit
 from components.squircle.select import ThemeManager
 from aikit.qt.chat_page import (
@@ -103,21 +104,109 @@ class AIChatPageTests(unittest.TestCase):
         self.assertIn(
             f"tfcc-chat-action://edit-prompt/{user['id']}", markdown)
         self.assertIn(
-            f"tfcc-chat-action://copy-response/{assistant['id']}", markdown)
+            f"tfcc-chat-action://copy-markdown/{assistant['id']}", markdown)
         self.assertIn(
-            f"tfcc-chat-action://retry/{assistant['id']}", markdown)
+            f"tfcc-chat-action://save-markdown/{assistant['id']}", markdown)
+        self.assertIn(
+            f"tfcc-chat-action://regenerate-message/{assistant['id']}", markdown)
+        self.assertIn(
+            f"tfcc-chat-action://read-aloud/{assistant['id']}", markdown)
+        self.assertNotIn("copy-response", markdown)
+        self.assertNotIn("tfcc-chat-action://retry/", markdown)
         html = self.page._markdown(messages)
         self.assertIn('class="message-actions"', html)
+        action_card = self.page._message_actions_html(assistant)
+        for label in ("Copy markdown", "Save .md", "Regenerate", "Read Aloud"):
+            self.assertIn(label, action_card)
         self.assertNotIn("AI provider settings", html)
 
         self.page._copy_message(user["id"], "user")
         self.assertEqual(self.app.clipboard().text(), "First prompt")
         with patch.object(self.page, "_start_prompt") as start_prompt:
-            self.page._retry_message(assistant["id"])
+            self.page._regenerate_message(assistant["id"])
         start_prompt.assert_called_once_with("First prompt", append_user=False)
         remaining = self.kit.conversations.load(conv["id"])["messages"]
         self.assertEqual([(m["role"], m["text"]) for m in remaining],
                          [("user", "First prompt")])
+
+    def test_assistant_card_actions_copy_save_and_report_cancellation(self):
+        conv = self.kit.conversations.create("Markdown actions")
+        self.kit.conversations.append(conv["id"], "user", "Prompt")
+        assistant = self.kit.conversations.append(
+            conv["id"], "assistant", "**Markdown** response")
+        self.page._conversation_id = conv["id"]
+
+        self.page._handle_message_action("copy-markdown", assistant["id"])
+        self.assertEqual(
+            self.app.clipboard().text(), "**Markdown** response")
+        self.assertEqual(self.page._status_label.text(),
+                         "Copied response Markdown.")
+
+        with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
+                   return_value=("", "")):
+            self.page._handle_message_action("save-markdown", assistant["id"])
+        self.assertEqual(self.page._status_label.text(), "Save cancelled.")
+
+        path = pathlib.Path(self.tmp.name) / "answer"
+        with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
+                   return_value=(str(path), "")):
+            self.page._handle_message_action("save-markdown", assistant["id"])
+        self.assertEqual(path.with_suffix(".md").read_text(encoding="utf-8"),
+                         "**Markdown** response")
+        self.assertIn("Response saved to", self.page._status_label.text())
+        with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
+                   return_value=(str(path), "")), \
+                patch("builtins.open", side_effect=OSError("disk full")):
+            self.page._handle_message_action("save-markdown", assistant["id"])
+        self.assertIn("Could not save response: disk full",
+                      self.page._status_label.text())
+
+    def test_regenerate_truncates_target_turn_and_sets_busy_state(self):
+        conv = self.kit.conversations.create("Regenerate")
+        self.kit.conversations.append(conv["id"], "user", "Prompt 1")
+        self.kit.conversations.append(conv["id"], "assistant", "Answer 1")
+        self.kit.conversations.append(conv["id"], "user", "Prompt 2")
+        assistant = self.kit.conversations.append(
+            conv["id"], "assistant", "Answer 2")
+        self.page._conversation_id = conv["id"]
+
+        def start_prompt(prompt, *, append_user):
+            self.assertEqual(prompt, "Prompt 2")
+            self.assertFalse(append_user)
+            self.page._on_busy(True)
+
+        with patch.object(self.page, "_start_prompt", side_effect=start_prompt) as start:
+            self.page._handle_message_action(
+                "regenerate-message", assistant["id"])
+        start.assert_called_once()
+        messages = self.kit.conversations.load(conv["id"])["messages"]
+        self.assertEqual([(m["role"], m["text"]) for m in messages],
+                         [("user", "Prompt 1"), ("assistant", "Answer 1"),
+                          ("user", "Prompt 2")])
+        self.assertTrue(self.page._busy)
+        self.page._on_busy(False)
+        self.assertFalse(self.page._busy)
+
+    def test_read_aloud_uses_native_speech_helpers_and_stop_action(self):
+        conv = self.kit.conversations.create("Read aloud")
+        assistant = self.kit.conversations.append(
+            conv["id"], "assistant", "A **spoken** answer.")
+        self.page._conversation_id = conv["id"]
+        received = []
+        with patch("rama_shell_v5.context_panel.is_speaking",
+                   return_value=False), \
+                patch("rama_shell_v5.context_panel.speak",
+                      side_effect=lambda text: received.append(text)):
+            self.page._handle_message_action("read-aloud", assistant["id"])
+        self.assertEqual(received, ["A spoken answer."])
+        self.assertEqual(self.page._status_label.text(), "Reading response aloud.")
+
+        with patch("rama_shell_v5.context_panel.is_speaking", return_value=True), \
+                patch("rama_shell_v5.context_panel.stop_speaking") as stop:
+            self.assertIn("Stop", self.page._message_actions_html(assistant))
+            self.page._handle_message_action("stop-speaking", assistant["id"])
+        stop.assert_called_once()
+        self.assertEqual(self.page._status_label.text(), "Speech stopped.")
 
     def test_edit_prompt_action_truncates_after_selected_user_message(self):
         conv = self.kit.conversations.create("Edit action")
@@ -216,13 +305,27 @@ class AIChatPageTests(unittest.TestCase):
         received = []
         canvas.actionRequested.connect(
             lambda action, message_id: received.append((action, message_id)))
-        for action in ("copy-prompt", "edit-prompt", "copy-response", "retry"):
+        for action in ("copy-prompt", "edit-prompt", "copy-markdown",
+                       "save-markdown", "regenerate-message", "read-aloud",
+                       "stop-speaking"):
             canvas._handle_link(QUrl(f"tfcc-chat-action://{action}/abc123"))
         self.assertEqual(
             received,
             [(action, "abc123")
-             for action in ("copy-prompt", "edit-prompt", "copy-response", "retry")])
+             for action in ("copy-prompt", "edit-prompt", "copy-markdown",
+                            "save-markdown", "regenerate-message", "read-aloud",
+                            "stop-speaking")])
+        canvas._handle_rich_event("read_aloud", {"id": "message-7"})
+        canvas._handle_rich_event("regenerate", {"id": "message-8"})
+        self.assertEqual(received[-2:],
+                         [("read-aloud", "message-7"),
+                          ("regenerate-message", "message-8")])
         canvas.close()
+
+    def test_rich_viewer_assistant_card_exposes_native_read_aloud(self):
+        self.assertIn('el("button","btn","Read Aloud")', TEMPLATE)
+        self.assertIn('emitPy("read_aloud",{id:this.id})', TEMPLATE)
+        self.assertIn(".chat-mode .msg.assistant .mactions", TEMPLATE)
 
     def test_vrie_receives_markdown_and_text_browser_keeps_styling(self):
         messages = [{"id": "m1", "role": "user", "text": "A **markdown** question",
@@ -251,6 +354,8 @@ class AIChatPageTests(unittest.TestCase):
         self.assertGreaterEqual(self.page._content_stack.indexOf(canvas), 0)
         self.assertIn("A **markdown** question", canvas._fed_md)
         self.assertNotIn("<div", canvas._fed_md)
+        self.assertTrue(canvas._chat_mode)
+        self.assertIn("user-message", canvas._fed_html)
 
         self.page._content_stack.removeWidget(canvas)
         fallback = _CapturingTextBrowser()
