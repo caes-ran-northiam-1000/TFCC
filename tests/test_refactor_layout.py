@@ -36,6 +36,17 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
         self.assertTrue(all((CodeBlock, RoundedItemDelegate,
                              RoundedListView, TriadCodeBlock)))
 
+    def test_legacy_import_paths_remain_available(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from RamaVRIECanvas import RamaVRIECanvas as Canvas
+        from manas_editor import NotesWorkspace
+        from rama_vrie import RamaVRIECanvas as LegacyCanvas
+        from rich_workspace import RichWorkspace
+
+        self.assertIs(LegacyCanvas, Canvas)
+        self.assertTrue(all((NotesWorkspace, RichWorkspace)))
+        self.assertTrue((ROOT / "transcript_cleaner.py").is_file())
+
 
 if __name__ == "__main__":
     unittest.main()
