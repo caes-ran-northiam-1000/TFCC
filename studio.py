@@ -10,6 +10,7 @@ logic lives in tfcc/session.py; this file is only the interface.
 from __future__ import annotations
 
 import math
+import importlib.util
 import os
 import re
 import sys
@@ -73,7 +74,7 @@ _RAMA_SRC = os.environ.get("RAMA_SHELL_SRC")
 if _RAMA_SRC and Path(_RAMA_SRC).is_dir() and _RAMA_SRC not in sys.path:
     sys.path.insert(0, _RAMA_SRC)
 
-import squircle_select
+from components.squircle import select as squircle_select
 try:
     from components.rounded_list import (RoundedItemDelegate, SUBTITLE_ROLE,
                                          colors_for)
@@ -83,14 +84,23 @@ except Exception:  # noqa: BLE001
     def colors_for(_w):  # noqa: ANN001
         from components.rounded_list import LIGHT
         return LIGHT
-from components.faucet import CodeBlock
+from components.shared.code_block import CodeBlock
 from rama_shell_v5 import register_icon
 from rama_shell_v5.rama_shell_v5 import Shell as _Shell, SettingsWin as _FrameSettingsWin
 from rama_shell_v5.core.prefs import Prefs as _FramePrefs
 from rama_shell_v5.core import runtime as _frame_runtime
 from rama_shell_v5.style.ui_style import UIStyle as _FrameUIStyle
 from rama_shell_v5.settings.page import SettingsPage as _FrameSettingsPage
-from rama_vrie import RamaVRIECanvas
+_vrie_canvas_spec = importlib.util.spec_from_file_location(
+    "_tfcc_rama_vrie_canvas",
+    Path(__file__).with_name("workspaces").joinpath("ai", "vrie_canvas.py"),
+)
+if _vrie_canvas_spec is None or _vrie_canvas_spec.loader is None:
+    raise ImportError("Could not load TFCC's VRIE canvas implementation.")
+_vrie_canvas_module = importlib.util.module_from_spec(_vrie_canvas_spec)
+sys.modules[_vrie_canvas_spec.name] = _vrie_canvas_module
+_vrie_canvas_spec.loader.exec_module(_vrie_canvas_module)
+RamaVRIECanvas = _vrie_canvas_module.RamaVRIECanvas
 from rama_shell_v5.widgets.nav import SectionedNav as _FrameNav
 from rama_shell_v5.widgets.icons import IconButton as _FrameIconButton
 from rama_shell_v5.settings.fields import (
@@ -1249,7 +1259,7 @@ def _auto_scrollbars(widget: QWidget, *, hide_ms: int = 900) -> None:
 def _rich_page():
     """RichPage if QtWebEngine is available, else None."""
     try:
-        from rich_workspace import RichPage
+        from workspaces.viewer.rich_workspace import RichPage
         return RichPage()
     except Exception:  # noqa: BLE001
         return None
@@ -1334,6 +1344,8 @@ class _OutputViewer(QWidget):
             surface = self.rich_page
         else:
             fallback = QTextBrowser()
+            fallback.setProperty("_preserve_native_context_menu", True)
+            fallback.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
             fallback.setOpenExternalLinks(True)
             self.stack.insertWidget(1, fallback)
             self._rich_fallback = fallback
@@ -1347,37 +1359,11 @@ class _OutputViewer(QWidget):
 
     # -- context menu ---------------------------------------------------------
     def _install_viewer_context(self, widget: QWidget) -> None:
-        """Same squircle context panel as the editor, adapted to the surface."""
-        try:
-            from context_panel import Action, ContextPanel, install_text_context
-        except Exception:  # noqa: BLE001
-            return
+        """Keep native text selection menus available in the Viewer."""
+        widget.setProperty("_viewer_native_text_services", True)
         if isinstance(widget, QTextBrowser):
-            install_text_context(widget)          # full native panel (Copy/Paste/…)
-            return
-        try:
-            from PySide6.QtWebEngineCore import QWebEnginePage
-        except Exception:  # noqa: BLE001
-            return
-
-        class _WebCtx(QObject):
-            def eventFilter(self, obj, ev):
-                if ev.type() != QEvent.ContextMenu:
-                    return False
-                page = obj.page()
-                acts = []
-                if page is not None:
-                    acts = [
-                        Action("Copy", lambda: page.triggerAction(
-                            QWebEnginePage.WebAction.Copy)),
-                        Action("Select All", lambda: page.triggerAction(
-                            QWebEnginePage.WebAction.SelectAll)),
-                    ]
-                ContextPanel.show_at(acts, ev.globalPos(), obj.font())
-                return True
-
-        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
-        widget.installEventFilter(_WebCtx(widget))
+            widget.setProperty("_preserve_native_context_menu", True)
+        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
 
     # -- data ---------------------------------------------------------------
     def set_markdown(self, md: str) -> None:
@@ -1986,7 +1972,7 @@ class _AssistantPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         try:
-            from rich_workspace import RichWorkspace
+            from workspaces.viewer.rich_workspace import RichWorkspace
             self.ws = RichWorkspace(self, responder=self._respond)
         except Exception as exc:  # noqa: BLE001
             lay.addWidget(QLabel(
@@ -3506,7 +3492,7 @@ class _FontsPage(QWidget):
 
     def __init__(self, shell: "StudioWindow"):
         super().__init__()
-        from font_browser import FontBrowser
+        from components.shared.font_browser import FontBrowser
         self.browser = FontBrowser()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -3874,11 +3860,11 @@ class StudioWindow(_Shell):
     """TFCC Studio on the rama_shell_v5 original frame: top railing tabs,
     retractable left drawer (folders/recents), centre page stack, right panel."""
 
-    TABS = ["Home", "Library", "Document", "Viewer", "Editor", "AI", "AI Settings", "All Channels", "Sources",
+    TABS = ["Home", "Library", "Document", "Batch", "Viewer", "Editor", "AI", "AI Settings", "All Channels", "Sources",
             "Research Desk", "Transcript Studio", "Citation Manager", "Corpus Lab",
             "Automation", "Fonts", "Settings"]
     _TAB_KEYS = {
-        "Home": "editor", "Library": "library", "Document": "document",
+        "Home": "editor", "Library": "library", "Document": "document", "Batch": "batch",
         "Viewer": "viewer", "Editor": "notes", "AI": "ai", "AI Settings": "ai_settings",
         "All Channels": "channel", "Sources": "sources",
         "Research Desk": "research",
@@ -4008,11 +3994,11 @@ class StudioWindow(_Shell):
         structured hover tip (title + description + shortcut) on every
         interactive component that lacks one."""
         try:
-            from context_panel import install_text_context
+            from components.shared.context_panel import install_text_context
         except Exception:  # noqa: BLE001
             install_text_context = None
         try:
-            from hover_tips import tip as _tip
+            from components.shared.hover_tips import tip as _tip
         except Exception:  # noqa: BLE001
             _tip = None
         for cls in (QPlainTextEdit, QLineEdit, QTextEdit):
@@ -4140,10 +4126,11 @@ class StudioWindow(_Shell):
                         host_lay.takeAt(idx)
                         old.setParent(None)
                         old.deleteLater()
-                        host_lay.insertWidget(idx, canvas, 1)
+                        host_lay.insertWidget(idx, canvas)
                     else:
                         chat.layout().addWidget(canvas, 1)
                     chat.transcript = canvas
+                    chat._load_conversation(chat._conversation_id)
             except Exception as exc:  # noqa: BLE001
                 lay.addWidget(QLabel(f"Assistant unavailable: {exc}"))
             return wrap
@@ -5887,7 +5874,7 @@ class StudioWindow(_Shell):
 if __name__ == "__main__":
     _app = QApplication.instance() or QApplication(sys.argv)
     try:
-        from hover_tips import install_hover_tips
+        from components.shared.hover_tips import install_hover_tips
         install_hover_tips(_app)
     except Exception:  # noqa: BLE001
         pass

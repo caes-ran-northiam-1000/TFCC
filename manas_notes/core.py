@@ -43,7 +43,7 @@ Multimodal
 
 USAGE
 -----
-    from manas_editor import NotesWorkspace
+    from workspaces.editor.notes_editor import NotesWorkspace
     app = QApplication([]); w = NotesWorkspace(); w.show(); app.exec()
 
     # editor only, mirroring the React props:
@@ -2750,7 +2750,7 @@ class ManasEditor(QWidget):
             ("Save", self._save_now),
         ]
         try:
-            from squircle_menu import SquircleContextMenu
+            from components.squircle.menu import SquircleContextMenu
             more = SquircleContextMenu(self.more_button)
             for it in spec:
                 if it[0] == "h":

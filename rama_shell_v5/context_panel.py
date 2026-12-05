@@ -871,6 +871,9 @@ class _ContextFilter(QObject):
 
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.ContextMenu:
+            if self.widget.property("_preserve_native_context_menu"):
+                self.widget.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+                return False
             top = self.top() if callable(self.top) else list(self.top)
             bottom = self.bottom() if callable(self.bottom) else list(self.bottom)
             ContextPanel.show_at(build_text_menu(self.widget, top, bottom), ev.globalPos(),
@@ -885,6 +888,9 @@ _TEXT_TYPES = (QLineEdit, QTextEdit, QPlainTextEdit)
 def install_text_context(widget: QWidget, top: Union[list, Callable] = (), bottom: Union[list, Callable] = ()):
     """Replace the widget's native context menu with the panel. top/bottom may be lists or
     zero-arg callables returning lists (evaluated on every right-click)."""
+    if widget.property("_preserve_native_context_menu"):
+        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+        return None
     if widget.property("_cp_installed"):
         return None
     widget.setProperty("_cp_installed", True)

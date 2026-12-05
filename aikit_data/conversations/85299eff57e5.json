@@ -1,7 +1,47 @@
 {
  "id": "85299eff57e5",
- "title": "New chat",
+ "title": "hi",
  "created": 1796401568.578131,
- "updated": 1796401568.578133,
- "messages": []
+ "updated": 1796440813.6087801,
+ "messages": [
+  {
+   "id": "d5f0595067",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796440343.9721038,
+   "images": null
+  },
+  {
+   "id": "bdbe110fd8",
+   "role": "user",
+   "text": "Summarize this topic in a few clear points.",
+   "ts": 1796440355.510292,
+   "images": null
+  },
+  {
+   "id": "31f049c8f8",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796440388.382633,
+   "images": null
+  },
+  {
+   "id": "7386212148",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796440810.106448,
+   "images": null
+  },
+  {
+   "id": "57ee54d3e9",
+   "role": "assistant",
+   "text": "It looks like you haven't provided the topic or text you would like me to summarize yet!\n\n**Please paste the text or tell me the topic you are interested in**, and I will break it down into clear, concise points for you.",
+   "ts": 1796440813.6087732,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite",
+   "prompt_tokens": 39,
+   "completion_tokens": 50,
+   "total_tokens": 89
+  }
+ ]
 }

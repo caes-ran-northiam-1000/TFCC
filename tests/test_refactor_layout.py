@@ -14,7 +14,7 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
         from workspaces import WORKSPACE_PACKAGES
 
         expected = {
-            "home", "library", "document", "viewer", "editor", "ai",
+            "home", "library", "document", "batch", "viewer", "editor", "ai",
             "ai-settings", "channels", "sources", "research", "transcript",
             "citations", "corpus", "automation", "fonts", "settings",
         }
