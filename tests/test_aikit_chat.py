@@ -12,11 +12,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QTextBrowser
 
 from RamaVRIECanvas import RamaVRIECanvas
 from aikit import AIKit
+from components.squircle.select import ThemeManager
 from aikit.qt.chat_page import (
     _ConversationDelegate, _PREVIEW_ROLE, _UNREAD_ROLE, _relative_time,
 )
@@ -125,16 +127,89 @@ class AIChatPageTests(unittest.TestCase):
         target = self.kit.conversations.append(conv["id"], "user", "Edit this")
         self.kit.conversations.append(conv["id"], "assistant", "Discard answer")
         self.page._conversation_id = conv["id"]
-        with (
-            patch("aikit.qt.chat_page.QInputDialog.getMultiLineText",
-                  return_value=("Updated prompt", True)),
-            patch.object(self.page, "_start_prompt") as start_prompt,
-        ):
-            self.page._edit_message(target["id"])
+        self.page._edit_message(target["id"])
+        self.assertTrue(self.page._edit_panel.isVisible())
+        self.page._inline_editor.setPlainText("Updated prompt")
+        with patch.object(self.page, "_start_prompt") as start_prompt:
+            self.page._edit_save_button.click()
         start_prompt.assert_called_once_with("Updated prompt", append_user=True)
         remaining = self.kit.conversations.load(conv["id"])["messages"]
         self.assertEqual([message["id"] for message in remaining],
                          [earlier["id"], earlier_response["id"]])
+
+    def test_chat_theme_tracks_active_squircle_theme(self):
+        manager = ThemeManager.instance()
+        original_mode = manager.mode
+        try:
+            manager.set_mode("light")
+            self.app.processEvents()
+            self.assertEqual(self.page._markdown_renderer.theme, "light")
+            self.assertEqual(
+                self.page._markdown_palette.color(QPalette.ColorRole.Text).name(),
+                self.page.palette().color(QPalette.ColorRole.Text).name())
+            self.assertIn(self.page.palette().color(
+                QPalette.ColorRole.Highlight).name(),
+                self.page._markdown_renderer.get_css(self.page._markdown_palette))
+            manager.set_mode("dark")
+            self.app.processEvents()
+            self.assertEqual(self.page._markdown_renderer.theme, "dark")
+        finally:
+            manager.set_mode(original_mode)
+
+    def test_delete_uses_inline_confirmation_and_actions(self):
+        conv = self.kit.conversations.create("Delete inline")
+        self.page._conversation_id = conv["id"]
+        self.page.delete_conversation()
+        self.assertTrue(self.page._status_bar.isVisible())
+        delete = next(button for button in self.page._status_bar.findChildren(
+            type(self.page._side_toggle)) if button.text() == "Delete")
+        delete.click()
+        self.assertIsNone(self.kit.conversations.load(conv["id"]))
+        self.assertIn("deleted", self.page._status_label.text().lower())
+
+    def test_request_error_has_inline_retry_action(self):
+        self.page._current_prompt = "Try again"
+        self.page._on_failed("Provider unavailable")
+        self.assertTrue(self.page._status_bar.isVisible())
+        self.assertIn("Provider unavailable", self.page._status_label.text())
+        retry = next(button for button in self.page._status_bar.findChildren(
+            type(self.page._side_toggle)) if button.text() == "Retry")
+        with patch.object(self.page, "_start_prompt") as start_prompt:
+            retry.click()
+        start_prompt.assert_called_once_with("Try again", append_user=False)
+
+    def test_reasoning_is_collapsible_and_tools_are_compact(self):
+        messages = [{
+            "id": "m-reasoning", "role": "assistant", "text": "Answer",
+            "reasoning": "A private reasoning summary", "total_tokens": 10,
+        }]
+        html = self.page._markdown(
+            messages, tool_events=[
+                {"name": "Search", "phase": "start", "args": {"query": "secret"}},
+                {"name": "Search", "phase": "complete", "args": {"query": "secret"}},
+            ])
+        self.assertIn("Show reasoning", html)
+        self.assertNotIn("A private reasoning summary", html)
+        self.assertIn("<details class=\"tool-event\">", html)
+        self.assertNotIn("secret", html)
+        self.assertNotIn("🧠", html)
+        self.page._handle_message_action("toggle-reasoning", "m-reasoning")
+        expanded = self.page._markdown(messages)
+        self.assertIn("Hide reasoning", expanded)
+        self.assertIn("A private reasoning summary", expanded)
+
+    def test_chat_motion_hooks_cover_fade_cursor_and_sidebar(self):
+        html = self.page._markdown([], pending="Writing")
+        self.assertIn("streaming-cursor", html)
+        self.page._render([], pending="Writing")
+        self.assertIn("chat-fade-in", self.page._chat_document)
+        self.assertIn("chat-cursor-blink", self.page._chat_document)
+        self.page._toggle_sidebar()
+        self.assertIsNotNone(self.page._sidebar_animation)
+        self.assertEqual(self.page._sidebar_animation.duration(), 220)
+        QTest.qWait(260)
+        self.assertEqual(self.page._sidebar.maximumWidth(),
+                         self.page._SIDEBAR_COLLAPSED_W)
 
     def test_vrie_canvas_dispatches_context_action_links(self):
         canvas = RamaVRIECanvas(engine_delay_ms=60_000)
@@ -216,10 +291,12 @@ class AIChatPageTests(unittest.TestCase):
         self.assertEqual(self.page._conversation_id, next_id)
 
         self.page._toggle_sidebar()
+        QTest.qWait(260)
         self.assertEqual(self.page._sidebar.maximumWidth(),
                          self.page._SIDEBAR_COLLAPSED_W)
         self.assertFalse(self.page.search_box.isVisible())
         self.page._toggle_sidebar()
+        QTest.qWait(260)
         self.assertEqual(self.page._sidebar.minimumWidth(), 180)
 
 
