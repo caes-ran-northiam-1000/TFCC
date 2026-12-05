@@ -11,7 +11,10 @@ import types
 import unittest
 from types import SimpleNamespace
 
-import _path  # noqa: F401
+try:
+    from tests import _path
+except ImportError:
+    import _path  # noqa: F401
 import tfcc_core as core
 
 APP = pathlib.Path(_path.ROOT, "_archive", "legacy", "transcript_cleaner.py")

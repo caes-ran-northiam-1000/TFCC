@@ -9,7 +9,10 @@ import builtins
 import pathlib
 import unittest
 
-import _path  # noqa: F401
+try:
+    from tests import _path
+except ImportError:
+    import _path  # noqa: F401
 import tfcc_core
 
 APP = pathlib.Path(_path.ROOT, "_archive", "legacy", "transcript_cleaner.py")
