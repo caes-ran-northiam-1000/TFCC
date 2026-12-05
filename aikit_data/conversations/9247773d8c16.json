@@ -1,0 +1,42 @@
+{
+ "id": "9247773d8c16",
+ "title": "hi",
+ "created": 1796397763.805536,
+ "updated": 1796398069.329694,
+ "messages": [
+  {
+   "id": "983c5e6a2a",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796397766.856454
+  },
+  {
+   "id": "c27e830858",
+   "role": "assistant",
+   "text": "Hello! How can I help you today?",
+   "ts": 1796397771.792062,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite"
+  },
+  {
+   "id": "48b7473ddc",
+   "role": "user",
+   "text": "I am good -- how are you?",
+   "ts": 1796397796.5247092
+  },
+  {
+   "id": "e4b1201756",
+   "role": "assistant",
+   "text": "I'm doing great, thank you for asking! I'm ready to help you with whatever you're working on, whether it's brainstorming, writing, coding, or just chatting.\n\nWhat's on your mind today?",
+   "ts": 1796397817.16007,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite"
+  },
+  {
+   "id": "725757be83",
+   "role": "user",
+   "text": "tell the method of buiding an ai integration into a pyside 6 app through api keys and cloud",
+   "ts": 1796398069.3296828
+  }
+ ]
+}

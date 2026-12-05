@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap, QImage
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea,
                                QWidget)
 
@@ -16,17 +17,40 @@ from .theme import Theme, css, current_theme
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"}
 
 
+def _format_size(size_bytes: int) -> str:
+    """Format file size in human-readable format."""
+    for unit in ["B", "KB", "MB", "GB"]:
+        if size_bytes < 1024.0:
+            return f"{size_bytes:.1f} {unit}"
+        size_bytes /= 1024.0
+    return f"{size_bytes:.1f} TB"
+
+
 @dataclass
 class Attachment:
     path: str
     name: str = ""
     kind: str = "file"          # "file" | "image"
+    size: int = 0              # file size in bytes
+    thumbnail: Optional[QPixmap] = None  # cached thumbnail
 
     @classmethod
     def from_path(cls, path: str) -> "Attachment":
         ext = os.path.splitext(path)[1].lower()
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+        thumb = None
+        if ext in IMAGE_EXT and os.path.exists(path):
+            try:
+                img = QImage(path)
+                if not img.isNull():
+                    thumb = QPixmap.fromImage(img).scaled(
+                        32, 32, Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation
+                    )
+            except Exception:
+                pass
         return cls(path, os.path.basename(path),
-                   "image" if ext in IMAGE_EXT else "file")
+                   "image" if ext in IMAGE_EXT else "file", size, thumb)
 
 
 class AttachmentStrip(QScrollArea):
@@ -80,6 +104,14 @@ class AttachmentStrip(QScrollArea):
         label.setToolTip(a.path)
         label.setStyleSheet(f"color:{t.text};font-size:{t.small_size}px;"
                             f"background:transparent;")
+        
+        # Add file size if available
+        if a.size > 0:
+            size_label = QLabel(_format_size(a.size))
+            size_label.setStyleSheet(f"color:{t.text_muted};font-size:{t.small_size-1}px;"
+                                   f"background:transparent;")
+            lay.addWidget(size_label)
+        
         x = IconButton("close", "Remove", size=22, icon_px=12)
         x.apply_theme(t)
         x.clicked.connect(lambda _=False, i=index: self.removed.emit(i))

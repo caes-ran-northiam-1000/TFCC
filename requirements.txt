@@ -7,3 +7,4 @@ youtube-transcript-api>=0.6
 # pysbd            better sentence segmentation (tfcc.pipeline.split_sentences)
 # trafilatura      better article extraction (tfcc.sources.web.from_trafilatura)
 # pymupdf4llm      PDF import (tfcc.sources.files.parse_pdf)
+# Pillow           image encoding for multimodal AI (aikit.qt.chat_page._encode_image)

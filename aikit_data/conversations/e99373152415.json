@@ -1,0 +1,34 @@
+{
+ "id": "e99373152415",
+ "title": "Give me a table comparison of South and North Am",
+ "created": 1796389955.034301,
+ "updated": 1796390021.6348019,
+ "messages": [
+  {
+   "id": "5b9c39911a",
+   "role": "user",
+   "text": "Give me a table comparison of South and North America",
+   "ts": 1796389958.086308
+  },
+  {
+   "id": "013c7081d5",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796390000.2359831
+  },
+  {
+   "id": "7d8dbf070c",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796390018.48721
+  },
+  {
+   "id": "8ae1ca842c",
+   "role": "assistant",
+   "text": "| Feature | North America | South America |\n| :--- | :--- | :--- |\n| **Area** | ~24.7 million km² (9.5 million sq mi) | ~17.8 million km² (6.9 million sq mi) |\n| **Population** | ~600 million | ~434 million |\n| **Countries** | 23 sovereign states | 12 sovereign states |\n| **Major Languages** | English, Spanish, French | Spanish, Portuguese |\n| **Major Mountain Range** | Rocky Mountains | Andes Mountains |\n| **Major River** | Mississippi-Missouri River System | Amazon River |\n| **Major Rainforest** | Pacific Northwest / Tongass | Amazon Rainforest |\n| **Economy** | Highly developed (USA, Canada) | Developing to emerging economies (Brazil, Argentina) |",
+   "ts": 1796390021.634798,
+   "provider": "gemini",
+   "model": "gemini-3.5-flash-lite"
+  }
+ ]
+}

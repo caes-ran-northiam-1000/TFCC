@@ -1,0 +1,22 @@
+{
+ "id": "af0af2af2051",
+ "title": "give me graph example of a random stats",
+ "created": 1796391946.947745,
+ "updated": 1796392264.957824,
+ "messages": [
+  {
+   "id": "cd4c610caf",
+   "role": "user",
+   "text": "give me graph example of a random stats",
+   "ts": 1796392257.863542
+  },
+  {
+   "id": "87bb895760",
+   "role": "assistant",
+   "text": "Here is an example dataset of **Daily Active Users (DAU)** over a week, shown in visual formats:\n\n### Data Table\n\n| Day | Active Users | Change |\n| :--- | :--- | :--- |\n| **Mon** | 12,400 | — |\n| **Tue** | 14,800 | +19.3% |\n| **Wed** | 18,200 | +23.0% |\n| **Thu** | 16,900 | -7.1% |\n| **Fri** | 21,500 | +27.2% |\n| **Sat** | 9,300 | -56.7% |\n| **Sun** | 8,100 | -12.9% |\n\n---\n\n### Text Bar Chart\n\n```text\nMon  [██████████████████░░░░░░░░░░] 12.4k\nTue  [██████████████████████░░░░░░] 14.8k\nWed  [███████████████████████████░] 18.2k\nThu  [█████████████████████████░░░] 16.9k\nFri  [████████████████████████████] 21.5k\nSat  [████████████░░░░░░░░░░░░░░░░]  9.3k\nSun  [███████████░░░░░░░░░░░░░░░░░]  8.1k\n```\n\n---\n\n### Mermaid Chart\n\n```mermaid\nxychart-beta\n    title \"Daily Active Users (Thousands)\"\n    x-axis [Mon, Tue, Wed, Thu, Fri, Sat, Sun]\n    y-axis \"Users (k)\" 0 --> 25\n    bar [12.4, 14.8, 18.2, 16.9, 21.5, 9.3, 8.1]\n    line [12.4, 14.8, 18.2, 16.9, 21.5, 9.3, 8.1]\n```\n\n---\n\n### Python Script (to generate locally)\n\n```python\nimport matplotlib.pyplot as plt\n\ndays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']\nusers = [12400, 14800, 18200, 16900, 21500, 9300, 8100]\n\nplt.figure(figsize=(8, 4))\nplt.bar(days, users, color='skyblue', edgecolor='black')\nplt.title('Daily Active Users')\nplt.xlabel('Day of Week')\nplt.ylabel('Users')\nplt.grid(axis='y', linestyle='--', alpha=0.7)\nplt.show()\n```",
+   "ts": 1796392264.957818,
+   "provider": "gemini",
+   "model": "gemini-3.5-flash"
+  }
+ ]
+}

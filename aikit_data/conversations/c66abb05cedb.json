@@ -1,0 +1,66 @@
+{
+ "id": "c66abb05cedb",
+ "title": "hi",
+ "created": 1796379731.705822,
+ "updated": 1796386273.534283,
+ "messages": [
+  {
+   "id": "24a887febd",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796380282.679905
+  },
+  {
+   "id": "d8216ab394",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796380295.9595
+  },
+  {
+   "id": "37c514c352",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796380633.6950212
+  },
+  {
+   "id": "dc4ec68021",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796382481.028575
+  },
+  {
+   "id": "491adc2f73",
+   "role": "assistant",
+   "text": "Hello. How can I help you with your work today?",
+   "ts": 1796382489.449261,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite"
+  },
+  {
+   "id": "b7cce445cd",
+   "role": "user",
+   "text": "tell me about Newton",
+   "ts": 1796383465.809186
+  },
+  {
+   "id": "c390adbff4",
+   "role": "user",
+   "text": "tell me about Newton",
+   "ts": 1796383510.417618
+  },
+  {
+   "id": "349d8f06e0",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796386271.05833
+  },
+  {
+   "id": "13b3ee564c",
+   "role": "assistant",
+   "text": "Isaac Newton (1642–1727) was an English mathematician, physicist, astronomer, and theologian, widely recognized as one of the most influential scientists in history.\n\n**Key Contributions:**\n*   **Laws of Motion:** He formulated the three laws of motion, which form the foundation of classical mechanics.\n*   **Universal Gravitation:** He developed the law of universal gravitation, explaining that the same force governing the fall of an apple on Earth also governs the motion of celestial bodies.\n*   **Calculus:** He independently developed infinitesimal calculus (which he called \"fluxions\").\n*   **Optics:** He discovered that white light is composed of a spectrum of colors and invented the reflecting telescope.\n*   **Principia:** His 1687 work, *Philosophiæ Naturalis Principia Mathematica*, is considered one of the most important books in the history of science.\n\nIs there a specific aspect of his life or work you would like more detail on?",
+   "ts": 1796386273.53426,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite"
+  }
+ ]
+}

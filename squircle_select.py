@@ -189,6 +189,10 @@ class SquirclePopup(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.setFont(font)
 
+        self.scroll = 0.0          # pixel offset of the first visible row
+        self._content_h = 0.0      # total rows height (PAD excluded)
+        self._view_h = 0.0         # visible rows height (PAD excluded)
+
         self.options = options
         self.current = current
         self.hover = current if 0 <= current < len(options) else -1
@@ -213,10 +217,30 @@ class SquirclePopup(QWidget):
             w = max(w, row)
         return w + self.PAD * 2
 
-    def fit(self, min_inner_width: int) -> None:
+    def fit(self, min_inner_width: int, max_inner_height: int | None = None) -> None:
         inner_w = max(min_inner_width, self.content_width())
-        inner_h = len(self.options) * self.ROW_H + self.PAD * 2
+        content_h = len(self.options) * self.ROW_H + self.PAD * 2
+        inner_h = content_h if max_inner_height is None else min(content_h, max_inner_height)
+        self._content_h = content_h - self.PAD * 2
+        self._view_h = inner_h - self.PAD * 2
         self.resize(inner_w + self.MARGIN * 2, inner_h + self.MARGIN * 2)
+
+    def _max_scroll(self) -> float:
+        return max(0.0, self._content_h - self._view_h)
+
+    def _clamp_scroll(self) -> None:
+        self.scroll = max(0.0, min(self.scroll, self._max_scroll()))
+
+    def _ensure_visible(self, i: int) -> None:
+        """Scroll just enough that row `i` is fully inside the view."""
+        if i < 0:
+            return
+        top, bottom = self.PAD + i * self.ROW_H, self.PAD + (i + 1) * self.ROW_H
+        if top < self.scroll:
+            self.scroll = top
+        elif bottom > self.scroll + self._view_h:
+            self.scroll = bottom - self._view_h
+        self._clamp_scroll()
 
     def _hint_font(self) -> QFont:
         f = QFont(self.font())
@@ -224,15 +248,23 @@ class SquirclePopup(QWidget):
         return f
 
     def _row_top(self, i: int) -> float:
-        return self.MARGIN + self.PAD + i * self.ROW_H
+        return self.MARGIN + self.PAD + i * self.ROW_H - self.scroll
 
     def _row_rect(self, i: int, y: float | None = None) -> QRectF:
         return QRectF(self.MARGIN + self.PAD, self._row_top(i) if y is None else y,
                       self.width() - 2 * (self.MARGIN + self.PAD), self.ROW_H - 2)
 
+    def _view_rect(self) -> QRectF:
+        return QRectF(self.MARGIN + self.PAD, self.MARGIN + self.PAD,
+                      self.width() - 2 * (self.MARGIN + self.PAD), self._view_h)
+
     def _index_at(self, y: float) -> int:
-        i = int((y - self.MARGIN - self.PAD) // self.ROW_H)
-        return i if 0 <= i < len(self.options) else -1
+        i = int((y - self.MARGIN - self.PAD + self.scroll) // self.ROW_H)
+        if not (0 <= i < len(self.options)):
+            return -1
+        r = self._row_rect(i)
+        v = self._view_rect()
+        return i if r.top() < v.bottom() and r.bottom() > v.top() else -1
 
     # ---- animation plumbing ------------------------------------------------
     def _set_hy(self, v):
@@ -257,6 +289,7 @@ class SquirclePopup(QWidget):
             self._ha_anim.setEndValue(0.0)
             self._ha_anim.start()
             return
+        self._ensure_visible(idx)
         target = self._row_top(idx)
         if prev < 0 or self.ha < 0.05:
             self.hy = target
@@ -273,6 +306,13 @@ class SquirclePopup(QWidget):
 
     # ---- show / hide -------------------------------------------------------
     def popup_at(self, pos: QPoint):
+        # centre the current row when the list is scrollable
+        if self._max_scroll() > 0 and self.current >= 0:
+            self.scroll = (self.PAD + self.current * self.ROW_H
+                           + self.ROW_H / 2 - self._view_h / 2)
+            self._clamp_scroll()
+        elif self.current >= 0:
+            self._ensure_visible(self.current)
         self.setWindowOpacity(0.0)
         start = QPoint(pos.x(), pos.y() - 6)
         self.move(start)
@@ -309,6 +349,21 @@ class SquirclePopup(QWidget):
         QTimer.singleShot(0, self.close)
 
     # ---- input -------------------------------------------------------------
+    def wheelEvent(self, e):
+        d = e.angleDelta().y()
+        if d == 0 or self._max_scroll() <= 0:
+            return
+        self.scroll -= d / 3.0
+        self._clamp_scroll()
+        # snap the hover to whatever row is now under the cursor
+        i = self._index_at(e.position().y())
+        ok = 0 <= i < len(self.options) and self.options[i].enabled
+        self.hover = i if ok else -1
+        self.hy = self._row_top(self.hover) if ok else 0.0
+        self.ha = 1.0 if ok else 0.0
+        self.update()
+        e.accept()
+
     def mouseMoveEvent(self, e):
         i = self._index_at(e.position().y())
         if i >= 0 and not self.options[i].enabled:
@@ -371,6 +426,8 @@ class SquirclePopup(QWidget):
         p.drawPath(squircle_path(body.adjusted(0.5, 0.5, -0.5, -0.5), self.RADIUS))
 
         main_font, hint_font = self.font(), self._hint_font()
+        p.save()
+        p.setClipRect(self._view_rect())
         for i, o in enumerate(self.options):
             r = self._row_rect(i)
             selected = i == self.current
@@ -402,6 +459,24 @@ class SquirclePopup(QWidget):
             txt = fm.elidedText(o.text, Qt.ElideRight, int(right - (r.left() + 14)))
             p.drawText(QRectF(r.left() + 14, r.top(), right - r.left() - 14, r.height()),
                        Qt.AlignVCenter | Qt.AlignLeft, txt)
+        p.restore()
+
+        # thin scrollbar when the list overflows the view
+        max_s = self._max_scroll()
+        if max_s > 0 and self._view_h > 0:
+            v = self._view_rect()
+            track_x, track_w = v.right() - 7, 4
+            track_y, track_h = v.top() + 4, v.height() - 8
+            thumb_h = max(24.0, track_h * self._view_h / max(self._content_h, 1))
+            thumb_y = track_y + (self.scroll / max_s) * (track_h - thumb_h)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(t.muted).lighter(140) if t.name == "dark"
+                       else QColor(t.muted).darker(120))
+            p.setOpacity(0.35)
+            p.drawRoundedRect(QRectF(track_x, track_y, track_w, track_h), 2, 2)
+            p.setOpacity(0.8)
+            p.drawRoundedRect(QRectF(track_x, thumb_y, track_w, thumb_h), 2, 2)
+            p.setOpacity(1.0)
 
 
 # ============================================================================
@@ -474,7 +549,10 @@ class SquircleSelect(QWidget):
         if self._popup is not None or not self._options:
             return
         pop = SquirclePopup(self._options, self._index, self.font())
-        pop.fit(self.width())
+        win = self.window()
+        win_h = win.height() if win is not None else 640
+        max_inner = max(140, min(360, win_h - 96))
+        pop.fit(self.width(), max_inner_height=max_inner)
         gap = 6
         below = self.mapToGlobal(QPoint(0, self.height() + gap))
         x, y = below.x() - pop.MARGIN, below.y() - pop.MARGIN
@@ -482,6 +560,11 @@ class SquircleSelect(QWidget):
         if y + pop.height() - pop.MARGIN > screen.bottom():              # flip upward
             y = self.mapToGlobal(QPoint(0, 0)).y() - gap - pop.height() + pop.MARGIN
         x = max(screen.left(), min(x, screen.right() - pop.width()))
+        # keep the popup fully inside the app window when it fits
+        if win is not None and win.width() > 120:
+            wr = win.geometry()
+            x = max(wr.left() + 8, min(x, wr.right() - pop.width() - 8))
+            y = max(wr.top() + 8, min(y, wr.bottom() - pop.height() - 8))
         pop.chosen.connect(self.setCurrentIndex)
         pop.closed.connect(self._on_closed)
         self._popup = pop

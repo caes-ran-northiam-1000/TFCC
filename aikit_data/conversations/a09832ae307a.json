@@ -1,0 +1,22 @@
+{
+ "id": "a09832ae307a",
+ "title": "hi",
+ "created": 1796399757.567837,
+ "updated": 1796399764.078156,
+ "messages": [
+  {
+   "id": "17528773ef",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796399761.118798
+  },
+  {
+   "id": "dd48a8ca0c",
+   "role": "assistant",
+   "text": "Hello! How can I help you today?",
+   "ts": 1796399764.078149,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite"
+  }
+ ]
+}

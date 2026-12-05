@@ -24,7 +24,7 @@ from typing import Optional, Sequence
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QTextCursor
-from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsDropShadowEffect,
+from PySide6.QtWidgets import (QFileDialog, QFrame, QGraphicsDropShadowEffect, QLabel,
                                QHBoxLayout, QVBoxLayout, QWidget)
 
 from .attachments import Attachment, AttachmentStrip
@@ -110,6 +110,13 @@ class Composer(QFrame):
         bar.addStretch(1)
         bar.addLayout(self._right)
         card.addLayout(bar)
+        
+        # Character/token counter
+        self.char_counter = QLabel()
+        self.char_counter.setStyleSheet("color: #888; font-size: 11px;")
+        self.char_counter.hide()
+        bar.addWidget(self.char_counter)
+        
         root.addWidget(self._card)
 
         self._footer = QVBoxLayout()
@@ -396,6 +403,15 @@ class Composer(QFrame):
         t = self.prompt.toPlainText()
         self.textChanged.emit(t)
         self._update_state()
+        
+        # Update character counter
+        char_count = len(t)
+        if char_count > 0:
+            self.char_counter.setText(f"{char_count} chars")
+            self.char_counter.show()
+        else:
+            self.char_counter.hide()
+        
         if t.startswith("/") and " " not in t and "\n" not in t and self._commands:
             q = t[1:].lower()
             hits = [c for c in self._commands if q in c.name.lower()]

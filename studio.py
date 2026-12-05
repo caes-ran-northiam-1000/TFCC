@@ -13,6 +13,7 @@ import math
 import os
 import re
 import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -26,13 +27,14 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath, QPen,
     QTextCharFormat, QTextCursor, QTextDocument, QTextOption,
-    QKeySequence, QShortcut,
+    QKeySequence, QShortcut, QPixmap, QLinearGradient,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
     QFileDialog,
+    QGraphicsEffect,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -88,6 +90,7 @@ from rama_shell_v5.core.prefs import Prefs as _FramePrefs
 from rama_shell_v5.core import runtime as _frame_runtime
 from rama_shell_v5.style.ui_style import UIStyle as _FrameUIStyle
 from rama_shell_v5.settings.page import SettingsPage as _FrameSettingsPage
+from rama_vrie import RamaVRIECanvas
 from rama_shell_v5.widgets.nav import SectionedNav as _FrameNav
 from rama_shell_v5.widgets.icons import IconButton as _FrameIconButton
 from rama_shell_v5.settings.fields import (
@@ -607,6 +610,80 @@ def pill_scrollbar_qss(handle="#8a8a96", hover="#a9a9b6", pressed="#c4c4d0",
     """
 
 
+class EdgeFadeEffect(QGraphicsEffect):
+    """Edge-to-edge fade mask for scrollable viewports — content dissolves
+    smoothly at both ends of the scroll axis."""
+
+    def __init__(self, fade=60, orientation=Qt.Orientation.Vertical,
+                 parent=None):
+        super().__init__(parent)
+        self.fade = fade
+        self.orientation = orientation
+
+    def draw(self, painter):
+        source = self.sourcePixmap(
+            Qt.CoordinateSystem.LogicalMode, QPoint(),
+            QGraphicsEffect.GraphicsEffectFlag.NoPad)
+        if source.isNull():
+            return
+        dpr = source.devicePixelRatio()
+        w, h = source.width() / dpr, source.height() / dpr
+        vertical = self.orientation == Qt.Orientation.Vertical
+        length = h if vertical else w
+        stop = min(self.fade / max(length, 1), 0.5)
+        gradient = QLinearGradient(
+            0, 0, 0 if vertical else w, h if vertical else 0)
+        gradient.setColorAt(0.0, QColor(0, 0, 0, 0))
+        gradient.setColorAt(stop, QColor(0, 0, 0, 255))
+        gradient.setColorAt(1.0 - stop, QColor(0, 0, 0, 255))
+        gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+        result = QPixmap(source.size())
+        result.setDevicePixelRatio(dpr)
+        result.fill(Qt.GlobalColor.transparent)
+        p = QPainter(result)
+        p.drawPixmap(0, 0, source)
+        p.setCompositionMode(QPainter.CompositionMode.DestinationIn)
+        p.fillRect(0, 0, int(w) + 1, int(h) + 1, gradient)
+        p.end()
+        painter.drawPixmap(0, 0, result)
+
+
+def _popup_note_menu(items, gpos, parent=None):
+    """Unified note context menu — rama-shell ContextPanel with QMenu fallback.
+
+    items: ("h", title) header | ("s",) separator |
+           (label, callable) or (label, callable, danger_bool)
+    """
+    try:
+        from rama_shell_v5.context_panel import Action, ContextPanel
+        acts = []
+        for it in items:
+            if it[0] == "h":
+                acts.append(Action.header(it[1]))
+            elif it[0] == "s":
+                acts.append(Action.sep())
+            else:
+                danger = len(it) > 2 and it[2]
+                acts.append(Action(it[0], it[1], danger=danger))
+        font = parent.font() if parent is not None else None
+        ContextPanel.show_at(acts, gpos, font)
+        return
+    except Exception:  # noqa: BLE001 — fall back to a plain QMenu
+        pass
+    from PySide6.QtWidgets import QMenu
+    menu = QMenu(parent)
+    for it in items:
+        if it[0] == "h":
+            continue
+        if it[0] == "s":
+            menu.addSeparator()
+            continue
+        a = menu.addAction(it[0])
+        fn = it[1]
+        a.triggered.connect(lambda _=False, f=fn: f())
+    menu.exec(gpos)
+
+
 class _SquircleCombo(QWidget):
     """QComboBox-compatible API over squircle_select.SquircleSelect.
 
@@ -867,6 +944,7 @@ class _ChannelWorker(QThread):
     item_saved = Signal(str)
     item_failed = Signal(str, str)
     item_stage = Signal(str, str)
+    logline = Signal(str)
     finished = Signal(object, object)         # RunReport, list[Document]
     failed = Signal(str)
 
@@ -958,6 +1036,7 @@ class _ChannelWorker(QThread):
 
     def _resolve(self, source: str) -> list[str]:
         source = source.strip()
+        self._resolve_how = "pasted video list"
         # pasted/listed video URLs or bare IDs
         tokens = [t for t in re.split(r"[\s,;]+", source) if t]
         urls = [u for u in (self._video_url(t) for t in tokens) if u]
@@ -970,10 +1049,13 @@ class _ChannelWorker(QThread):
                 or "/c/" in source or "/user/" in source:
             flat = self._yt_dlp_urls(source)
             if flat:
+                self._resolve_how = "yt-dlp playlist flatten"
                 return flat
             cid = self._channel_id(source)
             if cid:
+                self._resolve_how = f"channel id {cid} via RSS"
                 return self._rss_urls(cid)
+            self._resolve_how = "channel unresolved — generic batch source"
         return urls
 
     def run(self) -> None:
@@ -995,14 +1077,29 @@ class _ChannelWorker(QThread):
                 "URLs/IDs, a URL list, feed, sitemap or folder")
             return
         total = len(inputs)
+        self.logline.emit(
+            f"resolved {total} item(s) via "
+            f"{getattr(self, '_resolve_how', 'source')}")
         self.started.emit(total)
         collected: list[Document] = []
         attempted = [0]
+        fetch_calls: dict[str, int] = {}
 
         def storer(doc: Document):
             collected.append(doc)
-            self.item_stage.emit(self._current_item_for(doc), "cleaning done — saving")
-            self.item_saved.emit(doc.title or doc.id)
+            item = self._current_item_for(doc)
+            t0 = doc.extra.pop("tfcc_fetch_t0", None)
+            elapsed = f", {time.monotonic() - t0:.1f}s" if t0 else ""
+            try:
+                fname = corpus.stable_filename(
+                    doc, "txt" if self.fmt == "txt" else "md")
+            except Exception:  # noqa: BLE001
+                fname = ""
+            words = len((doc.text or "").split())
+            self.item_stage.emit(item, "cleaned — writing file")
+            self.item_saved.emit(
+                f"{doc.title or doc.id}  ·  {fname}  ·  "
+                f"{len(doc.blocks)} blocks, {words} words{elapsed}")
             return doc.id, True
 
         @staticmethod
@@ -1010,23 +1107,38 @@ class _ChannelWorker(QThread):
             return getattr(doc, "source_url", None) or getattr(doc, "url", "") or ""
 
         def fetch(item: str) -> Document:
+            n = fetch_calls[item] = fetch_calls.get(item, 0) + 1
             attempted[0] += 1
             self.progressed.emit(attempted[0], total, item)
-            self.item_stage.emit(item, "fetching transcript…")
+            if n > 1:
+                self.item_stage.emit(item, f"retry attempt {n}…")
+            else:
+                self.item_stage.emit(item, "fetching transcript…")
             try:
                 doc = session.fetch_document(
                     item, cache_dir=Path(self.out_dir) / ".http-cache")
             except Exception as exc:  # noqa: BLE001
                 self.item_failed.emit(item, f"{type(exc).__name__}: {exc}")
                 raise
+            doc.extra["tfcc_fetch_t0"] = time.monotonic()
             self.item_stage.emit(
-                item, f"fetched — {len(doc.blocks)} blocks")
+                item, f"fetched — {len(doc.blocks)} blocks, "
+                      f"{len((doc.text or '').split())} words, "
+                      f"{doc.source_type}")
             return doc
 
         lib = None
         try:
             lib = session.open_library(self.library_path)
             manifest = corpus.Manifest(Path(self.out_dir) / "channel-manifest.json")
+            manifest.ensure(inputs)
+            already = sum(
+                1 for i in inputs
+                if not self.force and manifest.entries[i].status == "done")
+            if already:
+                self.logline.emit(
+                    f"{already} item(s) already done in manifest — "
+                    "skipping (Re-run done redoes them)")
             report = corpus.run_batch(
                 inputs, manifest=manifest, out_dir=self.out_dir,
                 fetcher=fetch,
@@ -1045,13 +1157,20 @@ class _ChannelWorker(QThread):
                 saved += 1 if is_new else 0
                 dup += 0 if is_new else 1
             # combined citations file
+            cite_path = Path(self.out_dir) / f"citations-{self.style}.txt"
             try:
                 lines = [session.citation(d, self.style)[0] for d in collected]
-                (Path(self.out_dir)
-                 / f"citations-{self.style}.txt").write_text(
+                cite_path.write_text(
                     "\n\n".join(lines), encoding="utf-8")
-            except Exception:  # noqa: BLE001
-                pass
+                self.logline.emit(f"citations ({self.style}) → {cite_path}")
+            except Exception as exc:  # noqa: BLE001
+                self.logline.emit(f"citations file failed: {exc}")
+            self.logline.emit(
+                f"library ← {saved} new, {dup} duplicate(s) "
+                f"({self.library_path})"
+                + (f"  ·  collection '{self.collection}'"
+                   if self.collection else ""))
+            self.logline.emit(f"index → {Path(self.out_dir) / 'index.md'}")
             self.finished.emit(report, collected)
         except Exception as exc:  # noqa: BLE001
             self.failed.emit(f"{type(exc).__name__}: {exc}")
@@ -1511,6 +1630,8 @@ class _EditorPage(QWidget):
         self.notes_list.setViewportMargins(0, 0, 0, self.shell.ui.s(38))
         self.notes_list.itemClicked.connect(self._on_note_clicked)
         self.notes_list.itemActivated.connect(self._on_note_clicked)
+        self.notes_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.notes_list.customContextMenuRequested.connect(self._note_card_menu)
         layout.addWidget(self.notes_list, 1)
 
         # Floating delete chip overlaid on the list's bottom-right corner.
@@ -1518,7 +1639,7 @@ class _EditorPage(QWidget):
         self._notes_delete_btn.setObjectName("notesDeleteOverlay")
         self._notes_delete_btn.setFixedSize(self.shell.ui.s(64), self.shell.ui.s(30))
         self._notes_delete_btn.clicked.connect(self._delete_note)
-        self.notes_list.installEventFilter(self)
+        self.notes_list.viewport().installEventFilter(self)
         self._place_notes_delete()
         self.shell.ui.add_qss("""
             QPushButton#notesDeleteOverlay {
@@ -1542,6 +1663,14 @@ class _EditorPage(QWidget):
         if (event.type() == QEvent.Type.Resize
                 and obj is getattr(self, "notes_list", None)):
             self._place_notes_delete()
+        elif (event.type() == QEvent.Type.MouseButtonRelease
+                and obj is getattr(self, "notes_list", None) and
+                getattr(self, "notes_list", None) is not None and
+                obj is self.notes_list.viewport()):
+            pos = event.position().toPoint()
+            if pos.x() > self.notes_list.viewport().width() - 30:
+                self._note_card_menu(pos)
+                return True
             self.notes_list.updateGeometries()
         return super().eventFilter(obj, event)
 
@@ -1596,58 +1725,128 @@ class _EditorPage(QWidget):
             panel.hide()
 
     def refresh_notes(self) -> None:
-        """Reload the notes list with the documents of the active folder."""
+        """Reload the notes panel from the shared Manas notes store."""
         if not hasattr(self, "notes_list"):
             return
         shell = self.shell
-        collection = getattr(shell, "_active_collection", "")
-        lib = shell.library()
-        rows = lib.list(collection=collection or None)[:50]
+        notes = [n for n in shell._manas_notes_all()
+                 if not getattr(n, "trashed", False)]
+        notes.sort(key=lambda n: (not getattr(n, "pinned", False),
+                                  -getattr(n, "updated_at", 0)))
         self.notes_list.clear()
-        if not rows:
-            item = QListWidgetItem("No documents in this folder yet")
-            item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
-            self.notes_list.addItem(item)
+        first = QListWidgetItem("＋  Create a new note")
+        first.setData(Qt.ItemDataRole.UserRole, "newnote")
+        first.setData(Qt.ItemDataRole.FontRole,
+                      QFont(self.notes_list.font()).bold())
+        self.notes_list.addItem(first)
+        if not notes:
+            empty = QListWidgetItem("No notes yet")
+            empty.setFlags(empty.flags() & ~Qt.ItemFlag.ItemIsEnabled)
+            self.notes_list.addItem(empty)
             return
-        for row in rows:
-            title = row.get("title") or "(untitled)"
-            meta = " · ".join(x for x in (
-                row.get("source_type", ""),
-                (row.get("published") or row.get("retrieved") or "")[:10],
-            ) if x)
-            item = QListWidgetItem(title)
-            item.setData(Qt.ItemDataRole.UserRole, row["id"])
-            item.setData(Qt.ItemDataRole.UserRole + 1, meta)
+        for n in notes[:50]:
+            item = QListWidgetItem(n.title or "Untitled")
+            item.setData(Qt.ItemDataRole.UserRole, n.id)
             self.notes_list.addItem(item)
-            item.setText("")
-            eye = shell._doc_eye_widget(str(row["id"]), title)
-            self.notes_list.setItemWidget(item, eye)
             item.setSizeHint(QSize(-1, shell.ui.s(34)))
 
-    def _on_note_clicked(self, item: QListWidgetItem) -> None:
-        doc_id = item.data(Qt.ItemDataRole.UserRole)
-        if doc_id:
-            self.shell._load_note(str(doc_id))
+    def _note_at_pos(self, pos):
+        it = self.notes_list.itemAt(pos)
+        if it is None:
+            return None
+        return it.data(Qt.ItemDataRole.UserRole)
 
-    def _delete_note(self) -> None:
-        item = self.notes_list.currentItem()
-        if item is None:
+    def _note_card_menu(self, pos) -> None:
+        note_id = self._note_at_pos(pos)
+        if not note_id or note_id == "newnote":
             return
-        doc_id = item.data(Qt.ItemDataRole.UserRole)
-        if not doc_id:
+        note = self._manas_note(note_id)
+        title = (note.title if note else "") or "Untitled"
+        pinned = getattr(note, "pinned", False)
+        nid = str(note_id)
+        _popup_note_menu([
+            ("h", title),
+            ("Open", lambda: self.shell._open_manas_note(nid)),
+            ("s",),
+            ("Rename…", lambda: self._rename_note(note_id)),
+            ("Unpin" if pinned else "Pin", lambda: self._pin_note(note_id)),
+            ("Duplicate", lambda: self.shell._duplicate_manas_note(nid)),
+            ("s",),
+            ("Move to trash", lambda: self._delete_note(note_id), True),
+        ], self.notes_list.viewport().mapToGlobal(pos), self)
+
+    def _manas_note(self, note_id: str):
+        try:
+            return self.shell._ensure_manas_store().get_note(str(note_id))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _rename_note(self, note_id: str) -> None:
+        note = self._manas_note(note_id)
+        if note is None:
             return
-        title = item.text()
+        title, ok = QInputDialog.getText(
+            self, "Rename note", "Title:", text=note.title)
+        if ok and title.strip():
+            note.title = title.strip()
+            note.updated_at = time.time()
+            store = self.shell._ensure_manas_store()
+            store.save_note(note)
+            store.flush()
+            self.shell._sync_manas_views()
+
+    def _pin_note(self, note_id: str) -> None:
+        note = self._manas_note(note_id)
+        if note is not None:
+            note.pinned = not getattr(note, "pinned", False)
+            note.updated_at = time.time()
+            store = self.shell._ensure_manas_store()
+            store.save_note(note)
+            store.flush()
+            self.shell._sync_manas_views()
+
+    def _new_manas_note(self) -> None:
+        self.shell._new_manas_note()
+
+    def _on_note_clicked(self, item: QListWidgetItem) -> None:
+        nid = item.data(Qt.ItemDataRole.UserRole)
+        if nid == "newnote":
+            self.shell._new_manas_note()
+        elif nid:
+            self.shell._open_manas_note(str(nid))
+
+    def _delete_note(self, note_id: str | None = None) -> None:
+        if note_id is None:
+            item = self.notes_list.currentItem()
+            if item is None:
+                return
+            note_id = item.data(Qt.ItemDataRole.UserRole)
+        if not note_id or note_id == "newnote":
+            return
+        note = self._manas_note(note_id)
+        if note is None:
+            return
         answer = QMessageBox.question(
-            self, "Delete document",
-            f"Delete “{title}” from the library? This cannot be undone.",
+            self, "Move to trash",
+            f"Move “{note.title or 'Untitled'}” to trash?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel)
         if answer != QMessageBox.StandardButton.Yes:
             return
-        self.shell.library().delete(str(doc_id))
-        self.refresh_notes()
+        note.trashed = True
+        note.trashed_at = time.time()
+        note.updated_at = time.time()
+        store = self.shell._ensure_manas_store()
+        store.save_note(note)
+        store.flush()
+        ed = getattr(self.shell, "manas_editor", None)
+        if ed is not None and getattr(ed, "note", None) is not None \
+                and ed.note.id == note.id:
+            nxt = next((n for n in store.load_notes() if not n.trashed), None)
+            ed.set_note(nxt)
+        self.shell._sync_manas_views()
         self.shell._refresh_drawer()
-        self.shell.set_status("Document deleted", 3000)
+        self.shell.set_status("Note moved to trash", 3000)
 
     def _emit_fetch(self) -> None:
         src = self.source_edit.text().strip()
@@ -1745,6 +1944,8 @@ class _EditorPage(QWidget):
         if self._out_block:
             return
         self.out_raw = self.output.toPlainText()
+        if self.markdown_cb.isChecked():
+            self._render_rich()
 
     def _request_update(self) -> None:
         self.shell._propagate_cleaned_edits(self)
@@ -3152,19 +3353,6 @@ class _BatchPage(QWidget):
         except Exception:  # noqa: BLE001
             pass
         opts.addWidget(self.style_combo)
-        opts.addWidget(QLabel("Format:"))
-        self.fmt_combo = _SquircleCombo(shell.ui)
-        for fmt in ("md", "txt", "wiki"):
-            self.fmt_combo.addItem(fmt.upper(), fmt)
-        try:
-            _saved_f = str(shell.prefs.get("tfcc.channel_fmt", "") or "")
-            if _saved_f:
-                idx = self.fmt_combo.findData(_saved_f)
-                if idx >= 0:
-                    self.fmt_combo.setCurrentIndex(idx)
-        except Exception:  # noqa: BLE001
-            pass
-        opts.addWidget(self.fmt_combo)
         opts.addWidget(QLabel("Workers:"))
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 16)
@@ -3407,6 +3595,19 @@ class _ChannelPage(QWidget):
         for style in citations.STYLES:
             self.style_combo.addItem(style.upper(), style)
         opts.addWidget(self.style_combo)
+        opts.addWidget(QLabel("Format:"))
+        self.fmt_combo = _SquircleCombo(shell.ui)
+        for fmt in ("md", "txt", "wiki"):
+            self.fmt_combo.addItem(fmt.upper(), fmt)
+        try:
+            _saved_f = str(shell.prefs.get("tfcc.channel_fmt", "") or "")
+            if _saved_f:
+                _idx = self.fmt_combo.findData(_saved_f)
+                if _idx >= 0:
+                    self.fmt_combo.setCurrentIndex(_idx)
+        except Exception:  # noqa: BLE001
+            pass
+        opts.addWidget(self.fmt_combo)
         opts.addWidget(QLabel("Collection:"))
         self.collection_edit = QLineEdit()
         self.collection_edit.setPlaceholderText("optional")
@@ -3545,6 +3746,7 @@ class _ChannelPage(QWidget):
         self.results.clear()
         self._item_attempts.clear()
         self._current_item = ""
+        self._run_t0 = time.monotonic()
         self.progress.setRange(0, 0)
         self.run_btn.setEnabled(False)
         self.cancel_btn.setVisible(True)
@@ -3563,6 +3765,10 @@ class _ChannelPage(QWidget):
         )
         self._worker.started.connect(self._on_started)
         self._worker.progressed.connect(self._on_progress)
+        self._worker.item_stage.connect(self._on_item_stage)
+        self._worker.item_saved.connect(self._on_item_saved)
+        self._worker.item_failed.connect(self._on_item_failed)
+        self._worker.logline.connect(self._on_logline)
         self._worker.finished.connect(self._on_finished)
         self._worker.failed.connect(self._on_failed)
         self.shell._batch_workers.append(self._worker)
@@ -3574,17 +3780,35 @@ class _ChannelPage(QWidget):
         self.run_loader.start()
         self.results.appendPlainText(
             f"── channel run ──\n"
-            f"source: {self.source_edit.toPlainText().strip()[:120]}\n"
+            f"source: {self.source_edit.toPlainText().strip()}\n"
             f"preset: {self.preset_combo.currentData()}   "
             f"style: {self.style_combo.currentData()}   "
+            f"format: {self.fmt_combo.currentData()}   "
             f"collection: {self.collection_edit.text().strip() or '-'}\n"
+            f"interval: {self.interval_spin.value()}s   "
+            f"retries: {self.retries_spin.value()}   "
+            f"workers: {self.workers_spin.value()}   "
+            f"re-run done: {'yes' if self.force_cb.isChecked() else 'no'}\n"
             f"output: {self.out_edit.text().strip()}\n"
             f"videos: {total}\n")
+
+    def _on_logline(self, text: str) -> None:
+        self.results.appendPlainText(f"» {text}")
 
     def _on_progress(self, attempted: int, total: int, item: str) -> None:
         self.progress.setValue(min(attempted, total))
         self.status_label.setText(f"{attempted}/{total}: {item}")
-        self.results.appendPlainText(f"→ {item}")
+        self.results.appendPlainText(f"→ [{attempted}/{total}] {item}")
+
+    def _on_item_stage(self, item: str, stage: str) -> None:
+        self.status_label.setText(stage)
+        self.results.appendPlainText(f"     {stage}")
+
+    def _on_item_saved(self, detail: str) -> None:
+        self.results.appendPlainText(f"     ✓ {detail}")
+
+    def _on_item_failed(self, item: str, reason: str) -> None:
+        self.results.appendPlainText(f"     ✗ {item}\n       {reason}")
 
     def _on_finished(self, report, docs) -> None:
         self._forget_worker()
@@ -3592,9 +3816,11 @@ class _ChannelPage(QWidget):
         self.progress.setValue(1)
         n = len(docs or [])
         self.run_loader.stop()
+        elapsed = time.monotonic() - getattr(self, "_run_t0", time.monotonic())
         lines = [
             f"Done: {report.done}   Failed: {report.failed}   "
-            f"Skipped: {report.skipped}   Duplicates: {report.duplicates}",
+            f"Skipped: {report.skipped}   Duplicates: {report.duplicates}   "
+            f"({elapsed / 60:.1f} min)",
             f"Saved {n} document(s) to the library"
             + (f" (collection: {self.collection_edit.text().strip()})"
                if self.collection_edit.text().strip() else ""),
@@ -3648,12 +3874,12 @@ class StudioWindow(_Shell):
     """TFCC Studio on the rama_shell_v5 original frame: top railing tabs,
     retractable left drawer (folders/recents), centre page stack, right panel."""
 
-    TABS = ["Home", "Library", "Document", "Viewer", "Editor", "All Channels", "Sources",
+    TABS = ["Home", "Library", "Document", "Viewer", "Editor", "AI", "AI Settings", "All Channels", "Sources",
             "Research Desk", "Transcript Studio", "Citation Manager", "Corpus Lab",
             "Automation", "Fonts", "Settings"]
     _TAB_KEYS = {
         "Home": "editor", "Library": "library", "Document": "document",
-        "Viewer": "viewer", "Editor": "notes",
+        "Viewer": "viewer", "Editor": "notes", "AI": "ai", "AI Settings": "ai_settings",
         "All Channels": "channel", "Sources": "sources",
         "Research Desk": "research",
         "Transcript Studio": "transcript", "Citation Manager": "citations",
@@ -3791,6 +4017,10 @@ class StudioWindow(_Shell):
             _tip = None
         for cls in (QPlainTextEdit, QLineEdit, QTextEdit):
             for w in root.findChildren(cls):
+                # Viewers (QTextBrowser is a QTextEdit subclass) keep the
+                # native OS context menu — Copy/Select All/etc.
+                if isinstance(w, QTextBrowser):
+                    continue
                 if install_text_context is not None:
                     try:
                         install_text_context(w)
@@ -3841,9 +4071,8 @@ class StudioWindow(_Shell):
             lay.setContentsMargins(0, 0, 0, 0)
             lay.setSpacing(0)
             try:
-                from manas_notes import LocalStore, ManasEditor, Note
-                if getattr(self, "_manas_store", None) is None:
-                    self._manas_store = LocalStore()
+                from manas_notes import ManasEditor, Note
+                self._ensure_manas_store()
                 self.manas_editor = ManasEditor(store=self._manas_store,
                                                 parent=wrap)
                 self.manas_editor.status.connect(
@@ -3861,9 +4090,77 @@ class StudioWindow(_Shell):
                     self.manas_editor.set_note(first)
                 self._build_notes_panel()
                 self._populate_notes_panel()
+                # keep every notes surface in sync with the shared store
+                self.manas_editor.contentChanged.connect(self._on_manas_changed)
+                self.manas_editor.titleChanged.connect(self._on_manas_changed)
+                self.manas_editor.noteSelected.connect(self._on_manas_note_selected)
                 lay.addWidget(self.manas_editor, 1)
+                # edge-to-edge fade on the note list and the editor viewport
+                try:
+                    self.notes_list.viewport().setGraphicsEffect(
+                        EdgeFadeEffect(fade=28, parent=self.notes_list))
+                    self.manas_editor.editor.viewport().setGraphicsEffect(
+                        EdgeFadeEffect(fade=28,
+                                       parent=self.manas_editor.editor))
+                except Exception:  # noqa: BLE001
+                    pass
+                # AI composer — same engine as the AI workspace; floats over
+                # the editor as a translucent overlay (prompts + replies are
+                # injected into the active note).
+                try:
+                    self._notes_ai_panel = self._aikit().editor_panel(
+                        self.manas_editor.editor,
+                        title_getter=lambda: self.manas_editor.current_title(),
+                        document_id_getter=lambda: getattr(
+                            getattr(self.manas_editor, "note", None), "id", "") or "",
+                        parent=wrap)
+                    self._float_notes_panel(wrap, self._notes_ai_panel)
+                except Exception:  # noqa: BLE001
+                    self._notes_ai_panel = None
             except Exception as exc:  # noqa: BLE001
                 lay.addWidget(QLabel(f"Notes editor unavailable: {exc}"))
+            return wrap
+        if key == "ai":
+            wrap = QWidget()
+            lay = QVBoxLayout(wrap)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(0)
+            try:
+                chat = self._aikit().chat_page(wrap)
+                self._ai_chat_page = chat
+                lay.addWidget(chat, 1)
+                # full VRIE engine as the chat canvas
+                canvas = RamaVRIECanvas(wrap)
+                old = getattr(chat, "transcript", None)
+                if old is not None:
+                    host = old.parentWidget()
+                    host_lay = host.layout() if host is not None else None
+                    idx = host_lay.indexOf(old) if host_lay is not None else -1
+                    if idx >= 0:
+                        host_lay.takeAt(idx)
+                        old.setParent(None)
+                        old.deleteLater()
+                        host_lay.insertWidget(idx, canvas, 1)
+                    else:
+                        chat.layout().addWidget(canvas, 1)
+                    chat.transcript = canvas
+            except Exception as exc:  # noqa: BLE001
+                lay.addWidget(QLabel(f"Assistant unavailable: {exc}"))
+            return wrap
+        if key == "ai_settings":
+            from PySide6.QtWidgets import QScrollArea
+            wrap = QWidget()
+            lay = QVBoxLayout(wrap)
+            lay.setContentsMargins(0, 0, 0, 0)
+            try:
+                inner = self._aikit().settings_widget(wrap)
+                scroll = QScrollArea()
+                scroll.setWidgetResizable(True)
+                scroll.setWidget(inner)
+                scroll.setFrameShape(QFrame.Shape.NoFrame)
+                lay.addWidget(scroll, 1)
+            except Exception as exc:  # noqa: BLE001
+                lay.addWidget(QLabel(f"Assistant settings unavailable: {exc}"))
             return wrap
         if key == "viewer":
             wrap = QWidget()
@@ -3915,6 +4212,15 @@ class StudioWindow(_Shell):
         lay.addStretch(1)
         return w
 
+    def _aikit(self):
+        """Lazy AIKit instance — shared engine for chat, editor, settings."""
+        kit = getattr(self, "_ai_kit", None)
+        if kit is None:
+            from aikit import AIKit
+            kit = AIKit(app_name="TFCC", portable=True)
+            self._ai_kit = kit
+        return kit
+
     def _build_notes_panel(self) -> None:
         """Right side-panel body for Editor: 'Notes' label + search + cards."""
         panel = QWidget()
@@ -3940,6 +4246,8 @@ class StudioWindow(_Shell):
         self._bind_list_font(self.notes_list)
         self.notes_list.itemClicked.connect(self._on_notes_pick)
         self.notes_list.itemActivated.connect(self._on_notes_pick)
+        self.notes_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.notes_list.customContextMenuRequested.connect(self._notes_panel_menu)
         lay.addWidget(self.notes_list, 1)
         self.notes_panel = panel
 
@@ -3949,6 +4257,10 @@ class StudioWindow(_Shell):
         if lst is None:
             return
         lst.clear()
+        first = QListWidgetItem("＋  Create a new note")
+        first.setData(Qt.ItemDataRole.UserRole, "newnote")
+        first.setData(Qt.ItemDataRole.FontRole, QFont(lst.font()).bold())
+        lst.addItem(first)
         q = (self.notes_search.text() if hasattr(self, "notes_search")
              else "").strip().lower()
         notes = [n for n in getattr(self, "_manas_notes", [])
@@ -3976,15 +4288,214 @@ class StudioWindow(_Shell):
 
     def _on_notes_pick(self, item: QListWidgetItem) -> None:
         nid = item.data(Qt.ItemDataRole.UserRole)
+        if nid == "newnote":
+            self._new_manas_note()
+            return
+        if nid:
+            self._open_manas_note(str(nid))
+
+    # -- shared Manas notes store --------------------------------------------
+    def _ensure_manas_store(self):
+        """The one notes store every surface reads/writes."""
+        store = getattr(self, "_manas_store", None)
+        if store is None:
+            from manas_notes import LocalStore
+            store = LocalStore()
+            self._manas_store = store
+        return store
+
+    def _manas_notes_all(self) -> list:
+        store = getattr(self, "_manas_store", None)
+        if store is None:
+            return []
+        try:
+            return store.load_notes()
+        except Exception:  # noqa: BLE001
+            return []
+
+    def _on_manas_changed(self, *_args) -> None:
+        """Editor content/title changed — debounce a full notes resync."""
+        timer = getattr(self, "_manas_sync_timer", None)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(400)
+            timer.timeout.connect(self._sync_manas_views)
+            self._manas_sync_timer = timer
+        timer.start()
+
+    def _sync_manas_views(self) -> None:
+        """Reload notes from the store and refresh every surface that lists them."""
+        store = getattr(self, "_manas_store", None)
+        if store is None:
+            return
+        try:
+            self._manas_notes = store.load_notes()
+        except Exception:  # noqa: BLE001
+            return
         ed = getattr(self, "manas_editor", None)
-        if nid and ed is not None:
-            note = next((n for n in getattr(self, "_manas_notes", [])
-                         if n.id == nid), None)
-            if note is not None:
-                ed.set_note(note)
+        if ed is not None:
+            try:
+                ed.set_all_notes(self._manas_notes)
+            except Exception:  # noqa: BLE001
+                pass
+        self._populate_notes_panel()
+        home = self._page_widgets.get("editor")
+        refresh = getattr(home, "refresh_notes", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _float_notes_panel(self, host: QWidget, panel: QWidget) -> None:
+        """Float the AI composer over the bottom of the editor as a
+        translucent overlay — it takes no layout space and the note stays
+        visible behind it."""
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtGui import QPalette
+        from PySide6.QtWidgets import QApplication as _QApp
+
+        win = _QApp.palette().color(QPalette.ColorRole.Window)
+        r, g, b = win.red(), win.green(), win.blue()
+        panel.setStyleSheet(
+            "QWidget#AIKitEditorPanel{background:transparent;border:none;}"
+            "QLabel#AIKitStatus{color:palette(mid);}"
+            f"QFrame#ComposerShell{{background:rgba({r},{g},{b},180);}}"
+            f"QFrame#ComposerCard{{background:rgba({r},{g},{b},180);}}")
+
+        def place() -> None:
+            mh = max(140, min(240, panel.sizeHint().height()))
+            w = max(320, host.width() - 48)
+            panel.setGeometry(host.width() - w - 24,
+                              host.height() - mh - 14, w, mh)
+            panel.raise_()
+
+        place()
+        host.installEventFilter(self._panel_resize_filter(panel, place))
+
+    def _panel_resize_filter(self, panel, place):
+        from PySide6.QtCore import QEvent, QObject
+
+        class _F(QObject):
+            def __init__(self, host):
+                super().__init__(host)
+                self._host = host
+
+            def eventFilter(self, obj, ev):  # noqa: N802
+                if obj is self._host and ev.type() == QEvent.Type.Resize:
+                    place()
+                return False
+        return _F(panel.parentWidget())
+
+    def _notes_panel_menu(self, pos) -> None:
+        """Right-click menu for notes in the Editor workspace side panel."""
+        item = self.notes_list.itemAt(pos)
+        if item is None:
+            return
+        nid = item.data(Qt.ItemDataRole.UserRole)
+        if not nid or nid == ("newnote",):
+            return
+        note = self._manas_note(nid)
+        title = (note.title if note else "") or "Untitled"
+        pinned = getattr(note, "pinned", False)
+        _popup_note_menu([
+            ("h", title),
+            ("Open", lambda: self._on_notes_pick(item)),
+            ("s",),
+            ("Rename…", lambda: self._rename_manas_note(nid)),
+            ("Unpin" if pinned else "Pin", lambda: self._pin_manas_note(nid)),
+            ("Duplicate", lambda: self._duplicate_manas_note(nid)),
+            ("s",),
+            ("Move to trash", lambda: self._trash_manas_note(nid), True),
+        ], self.notes_list.viewport().mapToGlobal(pos), self)
+
+    def _manas_note(self, nid: str):
+        return next((n for n in getattr(self, "_manas_notes", [])
+                     if n.id == nid), None)
+
+    def _reload_manas_notes(self) -> None:
+        store = getattr(self, "_manas_store", None)
+        ed = getattr(self, "manas_editor", None)
+        if store is not None:
+            self._manas_notes = store.load_notes()
+        if ed is not None:
+            ed.set_all_notes(getattr(self, "_manas_notes", []))
+        self._populate_notes_panel()
+
+    def _rename_manas_note(self, nid: str) -> None:
+        store = getattr(self, "_manas_store", None)
+        note = self._manas_note(nid)
+        if store is None or note is None:
+            return
+        title, ok = QInputDialog.getText(
+            self, "Rename note", "Title:", text=note.title)
+        if not (ok and title.strip()):
+            return
+        note.title = title.strip()
+        store.save_note(note)
+        store.flush()
+        ed = getattr(self, "manas_editor", None)
+        if ed is not None and getattr(ed, "note", None) is not None \
+                and ed.note.id == nid:
+            ed.title_edit.setText(note.title)
+        self._reload_manas_notes()
+
+    def _pin_manas_note(self, nid: str) -> None:
+        store = getattr(self, "_manas_store", None)
+        note = self._manas_note(nid)
+        if store is None or note is None:
+            return
+        note.pinned = not getattr(note, "pinned", False)
+        store.save_note(note)
+        store.flush()
+        self._reload_manas_notes()
+
+    def _duplicate_manas_note(self, nid: str) -> None:
+        store = getattr(self, "_manas_store", None)
+        note = self._manas_note(nid)
+        if store is None or note is None:
+            return
+        try:
+            d = note.to_dict()
+            d.pop("id", None)
+            d["title"] = (note.title or "Untitled") + " copy"
+            d["pinned"] = False
+            d["trashed"] = False
+            d["trashed_at"] = 0.0
+            d["updated_at"] = time.time()
+            n2 = type(note).from_dict(d)
+        except Exception:  # noqa: BLE001
+            return
+        store.save_note(n2)
+        store.flush()
+        self._manas_notes = store.load_notes()
+        ed = getattr(self, "manas_editor", None)
+        if ed is not None:
+            ed.set_all_notes(self._manas_notes)
+            ed.set_note(n2)
+        self._populate_notes_panel()
+        self._sync_manas_views()
+
+    def _trash_manas_note(self, nid: str) -> None:
+        import time as _time
+        store = getattr(self, "_manas_store", None)
+        note = self._manas_note(nid)
+        if store is None or note is None:
+            return
+        note.trashed = True
+        note.trashed_at = _time.time()
+        store.save_note(note)
+        store.flush()
+        ed = getattr(self, "manas_editor", None)
+        if ed is not None and getattr(ed, "note", None) is not None \
+                and ed.note.id == nid:
+            nxt = next((n for n in store.load_notes() if not n.trashed), None)
+            ed.set_note(nxt)
+        self._reload_manas_notes()
 
     def _manas_persist_notes(self) -> None:
-        """Persist the editor's current note back to the Manas store."""
+        """Flush the editor's current note to the store, then resync all notes UIs."""
         ed = getattr(self, "manas_editor", None)
         store = getattr(self, "_manas_store", None)
         if ed is None or store is None:
@@ -3992,11 +4503,46 @@ class StudioWindow(_Shell):
         try:
             note = getattr(ed, "note", None)
             if note is not None:
+                note.title = ed.current_title()
+                note.content_html = ed.current_html()
+                note.updated_at = time.time()
                 store.save_note(note)
                 store.flush()
-                self._populate_notes_panel()
+            self._sync_manas_views()
         except Exception:  # noqa: BLE001
             pass
+
+    def _open_manas_note(self, note_id: str) -> None:
+        """Persist the current note, then open note_id in the Editor tab."""
+        ed = getattr(self, "manas_editor", None)
+        if ed is None:
+            return
+        self._manas_persist_notes()
+        try:
+            note = self._ensure_manas_store().get_note(str(note_id))
+        except Exception:  # noqa: BLE001
+            note = None
+        if note is None:
+            return
+        ed.set_all_notes(self._manas_notes_all())
+        ed.set_note(note)
+        self.show_page("notes")
+
+    def _on_manas_note_selected(self, note_id) -> None:
+        """[[wiki]] link navigation inside the editor."""
+        if note_id:
+            self._open_manas_note(str(note_id))
+
+    def _new_manas_note(self) -> None:
+        """Create a note in the shared store and open it in the Editor tab."""
+        ed = getattr(self, "manas_editor", None)
+        if ed is None:
+            return
+        self._manas_persist_notes()
+        if hasattr(ed, "_new_note"):
+            ed._new_note()
+        self._sync_manas_views()
+        self.show_page("notes")
 
     def _build_vrie_recents_panel(self) -> None:
         """Right side-panel body for VRIE: 'Recents' label + note cards."""
@@ -4211,7 +4757,9 @@ class StudioWindow(_Shell):
         super()._tab_changed(i)
         if 0 <= i < len(self.TABS):
             key = self._TAB_KEYS[self.TABS[i]]
+            self._current_tab_key = key
             self.current_page = "main" if key == "editor" else key
+            self._refresh_drawer()
             # VRIE owns the right side panel while it's the active workspace
             if key == "viewer":
                 self._swap_vrie_panel(True)
@@ -4467,6 +5015,8 @@ class StudioWindow(_Shell):
         "document": "Preview, diff & export",
         "viewer": "Rich reading & editing",
         "notes": "Notes editor",
+        "ai": "AI conversations",
+        "ai_settings": "AI providers & models",
         "batch": "Bulk fetch & clean",
         "channel": "Channel transcripts",
         "sources": "Manage sources",
@@ -4539,6 +5089,7 @@ class StudioWindow(_Shell):
         kind = role[0]
         if kind == "ws":
             self.show_page(str(role[1]))
+
         elif kind == "new":
             self._new_folder()
         elif kind == "imp":
@@ -4547,11 +5098,6 @@ class StudioWindow(_Shell):
             self._load_note(str(role[1]))
         elif kind == "c":
             self._active_collection = str(role[1] or "")
-            editor = getattr(self, "editor", None)
-            if editor is not None:
-                editor.refresh_notes()
-                if self._active_collection:
-                    editor.set_notes_open(True)
             lib_page = self.findChild(_LibraryPage)
             if lib_page is not None:
                 idx = lib_page.collection_combo.findData(self._active_collection)
@@ -4574,10 +5120,6 @@ class StudioWindow(_Shell):
             if it.data(Qt.ItemDataRole.UserRole) == ("c", name):
                 self.drawer_list.setCurrentItem(it)
                 break
-        editor = getattr(self, "editor", None)
-        if editor is not None:
-            editor.refresh_notes()
-            editor.set_notes_open(True)
 
     def _open_recent(self, item: QListWidgetItem) -> None:
         doc_id = item.data(Qt.ItemDataRole.UserRole)
@@ -4700,6 +5242,14 @@ class StudioWindow(_Shell):
     # -- settings ------------------------------------------------------------------
     def build_settings_sections(self, settings) -> None:
         cfg = self._cfg
+        # AI controls live in Settings — provider keys, models, engine
+        try:
+            settings.add_section(
+                "Assistant",
+                "Provider credentials, models and engine used by the assistant workspace and editor panel.",
+                lambda lay: lay.addWidget(self._aikit().settings_widget(lay.parentWidget()), 1))
+        except Exception:  # noqa: BLE001
+            pass
         settings.add_section(
             "TFCC Studio",
             "Engine settings used by this app. The CLI reads ~/.tfcc/config.toml instead.",

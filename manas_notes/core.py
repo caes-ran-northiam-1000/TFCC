@@ -2647,6 +2647,30 @@ class ManasEditor(QWidget):
         QShortcut(QKeySequence("Ctrl+H"), self, activated=lambda: self.find_bar.open_bar(True))
         QShortcut(QKeySequence("Alt+Shift+Up"), self, activated=lambda: self.editor.move_current_block(-1))
         QShortcut(QKeySequence("Alt+Shift+Down"), self, activated=lambda: self.editor.move_current_block(1))
+        # macOS-style editing shortcuts, scoped to this editor's subtree.
+        # (Save is handled by autosave + the "…" menu — no Cmd+S here so it
+        # doesn't clash with the host window's own save shortcut.)
+        for key, fn in (
+            (QKeySequence.StandardKey.Undo, self.editor.undo),
+            (QKeySequence.StandardKey.Redo, self.editor.redo),
+            (QKeySequence("Ctrl+N"), self._new_note),
+            (QKeySequence("Ctrl+D"), self._duplicate_note),
+            (QKeySequence("Ctrl+="), lambda: self._zoom(1)),
+            (QKeySequence("Ctrl+-"), lambda: self._zoom(-1)),
+            (QKeySequence("Ctrl+0"), lambda: self._zoom(0)),
+            (QKeySequence("Ctrl+]"), lambda: self._indent(1)),
+            (QKeySequence("Ctrl+["), lambda: self._indent(-1)),
+        ):
+            sc = QShortcut(key, self)
+            sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            sc.activated.connect(fn)
+        # autosave: persist shortly after the last edit so notes are never lost
+        self._autosave = QTimer(self)
+        self._autosave.setSingleShot(True)
+        self._autosave.setInterval(800)
+        self._autosave.timeout.connect(self._autosave_save)
+        self.contentChanged.connect(lambda *_: self._autosave.start())
+        self.titleChanged.connect(lambda *_: self._autosave.start())
 
     def _tbtn(self, glyph: str, tip: str, callback,
               checkable: bool = False) -> QToolButton:
@@ -2673,53 +2697,84 @@ class ManasEditor(QWidget):
         top = QVBoxLayout(self.topbar)
         top.setContentsMargins(10, 4, 10, 4); top.setSpacing(2)
 
-        # row 1 — structure & text formatting
+        # row 1 — block types & inline formatting, clean glyphs only
         row1 = QHBoxLayout(); row1.setSpacing(2)
         ed = self.editor
         for glyph, tip, cb in (
-            ("¶", "Paragraph (Ctrl+Alt+0)", lambda: ed.set_block("p")),
+            ("¶", "Paragraph", lambda: ed.set_block("p")),
             ("H1", "Heading 1", lambda: ed.set_block("h1")),
             ("H2", "Heading 2", lambda: ed.set_block("h2")),
             ("H3", "Heading 3", lambda: ed.set_block("h3")),
-            ("❝", "Quote", lambda: ed.set_block("quote")),
+            ("❯", "Quote", lambda: ed.set_block("quote")),
             ("</>", "Code block", lambda: ed.set_block("code")),
         ):
             row1.addWidget(self._tbtn(glyph, tip, cb))
         row1.addWidget(self._sep())
         for glyph, tip, kind in (
-            ("B", "Bold (Ctrl+B)", "bold"),
-            ("I", "Italic (Ctrl+I)", "italic"),
-            ("U", "Underline (Ctrl+U)", "underline"),
-            ("S̶", "Strikethrough (Ctrl+Shift+X)", "strike"),
+            ("B", "Bold", "bold"),
+            ("I", "Italic", "italic"),
+            ("U", "Underline", "underline"),
+            ("S", "Strikethrough", "strike"),
         ):
             row1.addWidget(self._tbtn(glyph, tip,
                                       lambda k=kind: ed.toggle_inline(k)))
-        row1.addWidget(self._sep())
-        for glyph, tip, fn in (
-            ("🔗", "Link (Ctrl+K)", ed.add_link),
-            ("🖼", "Image", ed.pick_image),
-            ("▦", "Table", ed.insert_table),
-            ("☑", "To-do list", lambda: ed.set_list("task")),
-            ("•", "Bulleted list", lambda: ed.set_list("ul")),
-            ("1.", "Numbered list", lambda: ed.set_list("ol")),
-        ):
-            row1.addWidget(self._tbtn(glyph, tip, fn))
-        row1.addWidget(self._sep())
-        row1.addWidget(self._tbtn("↶", "Undo", ed.undo))
-        row1.addWidget(self._tbtn("↷", "Redo", ed.redo))
         row1.addStretch(1)
 
-        # row 2 — capture, media & collaboration
+        # row 2 — ellipsis overflow for secondary actions, then templates & note
         row2 = QHBoxLayout(); row2.setSpacing(2)
-        for glyph, tip, fn in (
-            ("📎", "Attach file", ed.pick_attachment),
-            ("🎙", "Record voice", ed.record_voice),
-            ("✎", "Sketch", ed.new_sketch),
-            ("⛓", "Clip URL", ed.clip_url),
-            ("💬", "Comment", self.openDiscussion.emit),
-            ("⌫", "Clear formatting", ed.clear_formatting),
-        ):
-            row2.addWidget(self._tbtn(glyph, tip, fn))
+        self.more_button = self._tbtn("…", "More actions", lambda: None)
+        spec = [
+            ("h", "Insert"),
+            ("Image…", ed.pick_image),
+            ("Table", ed.insert_table),
+            ("To-do list", lambda: ed.set_list("task")),
+            ("Sketch", ed.new_sketch),
+            ("s",),
+            ("Attach file…", ed.pick_attachment),
+            ("Record voice", ed.record_voice),
+            ("Clip URL", ed.clip_url),
+            ("Add link", ed.add_link),
+            ("Comment", self.openDiscussion.emit),
+            ("Clear formatting", ed.clear_formatting),
+            ("s",),
+            ("Undo", ed.undo),
+            ("Redo", ed.redo),
+            ("s",),
+            ("Duplicate note", self._duplicate_note),
+            ("Export as Markdown…", self._export_md),
+            ("s",),
+            ("Larger text", lambda: self._zoom(1)),
+            ("Smaller text", lambda: self._zoom(-1)),
+            ("Actual size", lambda: self._zoom(0)),
+            ("s",),
+            ("Save", self._save_now),
+        ]
+        try:
+            from squircle_menu import SquircleContextMenu
+            more = SquircleContextMenu(self.more_button)
+            for it in spec:
+                if it[0] == "h":
+                    more.add_header(it[1])
+                elif it[0] == "s":
+                    more.add_separator()
+                else:
+                    more.add_action(it[0], it[1])
+            self.more_button.clicked.connect(lambda: more.popup(
+                self.more_button.mapToGlobal(
+                    QPoint(0, self.more_button.height() + 4))))
+        except Exception:  # noqa: BLE001 — squircle unavailable
+            more = QMenu(self.more_button)
+            for it in spec:
+                if it[0] == "h":
+                    more.addSection(it[1])
+                elif it[0] == "s":
+                    more.addSeparator()
+                else:
+                    more.addAction(it[0], it[1])
+            self.more_button.setMenu(more)
+            self.more_button.setPopupMode(
+                QToolButton.ToolButtonPopupMode.InstantPopup)
+        row2.addWidget(self.more_button)
         row2.addWidget(self._sep())
         # template picker
         self.template_button = QToolButton(self)
@@ -2747,25 +2802,26 @@ class ManasEditor(QWidget):
         top.addLayout(row1); top.addLayout(row2)
         root.addWidget(self.topbar)
 
-        # title row with pin/trash quick actions
+        # title row — the note title stays editable here
         title_row = QHBoxLayout(); title_row.setContentsMargins(12, 6, 12, 0)
         title_row.setSpacing(6)
-        self.pin_btn = self._tbtn("📌", "Pin note", self._toggle_pin)
-        self.trash_btn = self._tbtn("🗑", "Move to trash", self._trash_note)
-        title_row.addWidget(self.pin_btn)
-        title_row.addWidget(self.trash_btn)
-        title_row.addStretch(1)
+        title_row.addWidget(self.title_edit, 1)
         root.addLayout(title_row)
 
-        root.addWidget(self.title_edit)
         root.addWidget(self.find_bar)
         root.addWidget(self.editor, 1)
         root.addWidget(self.mini_player)
         self.setFocusProxy(self.editor)
+        self.setStyleSheet((self.styleSheet() or "") + """
+            QWidget#manasNoteTitle, QWidget { border: none; }
+            QTextEdit, QPlainTextEdit { border: none; outline: none; }
+        """)
         self.status.connect(lambda m: self.status_label.setText(str(m)))
         self.setStyleSheet("""
-            QWidget#manasTopbar { background: palette(window); border-bottom: 1px solid palette(mid); }
+            QWidget#manasTopbar { background: #ffffff; border-bottom: none; }
             QToolButton#manasTool { border: none; border-radius: 6px; padding: 2px 6px; color: palette(text); }
+            QTextEdit, QPlainTextEdit, QAbstractScrollArea, QFrame { border: none; outline: none; }
+            QScrollArea, QScrollBar { border: none; background: transparent; }
             QToolButton#manasTool:hover { background: palette(midlight); }
             QToolButton#manasTool:checked { background: palette(highlight); color: palette(highlighted-text); }
             QToolButton#manasTool:disabled { color: palette(disabled, window-text); }
@@ -2809,6 +2865,7 @@ class ManasEditor(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
 
     def _apply_template(self, t: dict):
+        self._save_now()
         title = (t.get("title") or "New Page")
         html = (t.get("html") or "<p></p>").replace("{{date}}", _now_id("d")[:10])
         n = Note(title=title, content_html=html)
@@ -2818,7 +2875,80 @@ class ManasEditor(QWidget):
         self.set_note(n)
         self.status.emit(f"Template: {t.get('label','')}")
 
+    def _autosave_save(self):
+        if self.note is not None and not self._loading:
+            self._save_now()
+
+    def _zoom(self, d: int):
+        """Ctrl+= / Ctrl+- / Ctrl+0 — scale the editor's base font size."""
+        cur = self.editor.font().pointSizeF()
+        base = 12.0 if cur <= 0 else cur
+        size = {0: 12.0}.get(d, base + d) if d != 0 else 12.0
+        # zoom(0) resets; ± steps from current
+        if d == 0:
+            size = 12.0
+        else:
+            size = max(9.0, min(36.0, base + d))
+        f = QFont(self.editor.font())
+        f.setPointSizeF(size)
+        self.editor.setFont(f)
+        self.editor.document().setDefaultFont(f)
+
+    def _indent(self, d: int):
+        doc = self.editor.document()
+        cur = QTextCursor(doc)
+        cur.beginEditBlock()
+        c = self.editor.textCursor()
+        first, last = doc.findBlock(c.selectionStart()), doc.findBlock(c.selectionEnd())
+        blk = first
+        while blk.isValid():
+            bc = QTextCursor(blk)
+            bf = bc.blockFormat()
+            bf.setIndent(max(0, min(8, bf.indent() + d)))
+            bc.setBlockFormat(bf)
+            if blk == last:
+                break
+            blk = blk.next()
+        cur.endEditBlock()
+
+    def _duplicate_note(self):
+        if self.note is None:
+            return self._new_note()
+        self._save_now()
+        n = Note(title=(self.note.title or "Untitled") + " copy",
+                 content_html=self.editor.toHtml())
+        self.store.save_note(n)
+        self._notes = self.store.load_notes()
+        self.set_all_notes(self._notes)
+        self.set_note(n)
+        self.status.emit("Note duplicated")
+
+    def _export_md(self):
+        from PySide6.QtWidgets import QFileDialog
+        if self.note is None:
+            return
+        self._save_now()
+        name = re.sub(r'[\\/:*?"<>|]+', "_", self.current_title())[:60] or "Note"
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export note", f"{name}.md", "Markdown (*.md)")
+        if path:
+            Path(path).write_text(
+                self.editor.document().toMarkdown(), encoding="utf-8")
+            self.status.emit("Exported Markdown")
+
+    def _save_now(self):
+        if self.note is not None:
+            self.note.title = self.current_title()
+            self.note.content_html = self.editor.toHtml()
+            self.note.updated_at = time.time()
+            self.note.rev += 1
+            self.store.push_version(self.note)
+            self.store.save_note(self.note)
+            self.store.flush()
+            self.status.emit("Note saved")
+
     def _new_note(self):
+        self._save_now()   # never lose edits on the note being left behind
         n = Note(title="Untitled")
         self.store.save_note(n)
         self._notes = self.store.load_notes()
@@ -2828,16 +2958,20 @@ class ManasEditor(QWidget):
         self.status.emit("New note created")
 
     def _toggle_pin(self):
+        if not hasattr(self, "pin_btn"):
+            return
         if self.note is None:
             return
         self.note.pinned = not self.note.pinned
         self.store.save_note(self.note)
-        self.pin_btn.setChecked(self.note.pinned)
+        if hasattr(self, "pin_btn"):
+            self.pin_btn.setChecked(self.note.pinned)
         self.status.emit("Pinned" if self.note.pinned else "Unpinned")
 
     def _trash_note(self):
         if self.note is None:
             return
+        self._save_now()
         self.note.trashed = True
         self.note.trashed_at = time.time()
         self.store.save_note(self.note)

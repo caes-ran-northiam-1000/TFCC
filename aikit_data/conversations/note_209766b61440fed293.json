@@ -1,0 +1,36 @@
+{
+ "id": "note_209766b61440fed293",
+ "title": "hi",
+ "created": 1796401678.366933,
+ "updated": 1796438621.8995252,
+ "messages": [
+  {
+   "id": "fa6d6cf093",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796401678.3773718,
+   "context": "notes"
+  },
+  {
+   "id": "5be3a0f4fd",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796401731.0328908
+  },
+  {
+   "id": "d2d545c2f8",
+   "role": "assistant",
+   "text": "Hello! How can I help you today?",
+   "ts": 1796401734.9898,
+   "provider": "gemini",
+   "model": "gemini-3.5-flash-lite"
+  },
+  {
+   "id": "f89ed790ab",
+   "role": "user",
+   "text": "hi",
+   "ts": 1796438621.899518,
+   "images": null
+  }
+ ]
+}

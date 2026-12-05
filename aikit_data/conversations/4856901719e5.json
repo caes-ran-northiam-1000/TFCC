@@ -1,0 +1,22 @@
+{
+ "id": "4856901719e5",
+ "title": "Tell me about Rhodes Island",
+ "created": 1796390370.7875662,
+ "updated": 1796390390.314694,
+ "messages": [
+  {
+   "id": "758a5a831b",
+   "role": "user",
+   "text": "Tell me about Rhodes Island",
+   "ts": 1796390387.794113
+  },
+  {
+   "id": "9307bba372",
+   "role": "assistant",
+   "text": "Rhodes Island is a pharmaceutical company and paramilitary organization featured in the tactical RPG *Arknights*.\n\n**Core Identity**\n*   **Mission:** Dedicated to finding a cure for \"Oripathy,\" a lethal, incurable disease caused by exposure to \"Originium,\" a mineral that powers the world's technology but also causes crystalline growths on the infected.\n*   **Operations:** They function as a mobile base (a massive landship) that travels across the world of Terra, providing medical aid, conducting research, and deploying operators to intervene in conflicts involving the Infected.\n\n**Key Characteristics**\n*   **The Infected:** Rhodes Island serves as a sanctuary for those suffering from Oripathy, who are frequently marginalized, persecuted, or exiled by other nations.\n*   **Leadership:** The organization is led by Amiya (the public face and leader) and the Doctor (the player character, a master tactician).\n*   **Conflict:** They frequently clash with \"Reunion,\" a militant group of Infected seeking to overthrow the oppressive regimes of Terra, as well as various political factions and corporations that view the Infected as disposable assets.\n\n**Role in the World**\nRhodes Island occupies a complex moral gray area. While they are fundamentally humanitarian, they are forced to engage in warfare and corporate espionage to survive and maintain their research capabilities. Their mobile nature allows them to operate independently of the major nations of Terra, though they often find themselves caught in the geopolitical crosshairs of powers like Ursus, Lungmen, and Victoria.",
+   "ts": 1796390390.31469,
+   "provider": "gemini",
+   "model": "gemini-3.1-flash-lite"
+  }
+ ]
+}

@@ -65,15 +65,42 @@ class StudioShell(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("pasted", rows[0]["title"])
 
-    def test_notes_panel_lists_collection_docs(self):
-        lib = self.win.library()
-        doc = session.clean_in_place(session.paste_document("note one two three " * 10))
-        lib.add(doc)
-        lib.create_collection("c1")
-        lib.add_to_collection("c1", doc.id)
-        self.win._active_collection = "c1"
+    def test_notes_panel_lists_manas_notes(self):
+        from manas_notes import LocalStore, Note
+        store = LocalStore(tempfile.mkdtemp())
+        self.win._manas_store = store
+        store.save_note(Note(title="Manas note", content_html="<p>hello</p>"))
         self.win.editor.refresh_notes()
-        self.assertEqual(self.win.editor.notes_list.count(), 1)
+        texts = [self.win.editor.notes_list.item(i).text()
+                 for i in range(self.win.editor.notes_list.count())]
+        self.assertIn("＋  Create a new note", texts)
+        self.assertIn("Manas note", texts)
+
+    def test_create_new_note_from_panel(self):
+        from manas_notes import LocalStore, Note
+        store = LocalStore(tempfile.mkdtemp())
+        self.win._manas_store = store
+        self.win.manas_editor.store = store
+        store.save_note(Note(title="Existing", content_html="<p>x</p>"))
+        self.win._new_manas_note()
+        ed = self.win.manas_editor
+        self.assertIsNotNone(ed.note)
+        self.assertEqual(ed.note.title, "Untitled")
+        self.assertIn("Untitled", [n.title for n in store.load_notes()])
+
+    def test_manas_autosave_persists_edits(self):
+        from manas_notes import LocalStore, Note
+        store = LocalStore(tempfile.mkdtemp())
+        self.win._manas_store = store
+        self.win.manas_editor.store = store
+        note = Note(title="Draft", content_html="<p>old</p>")
+        store.save_note(note)
+        self.win.manas_editor.set_all_notes(store.load_notes())
+        self.win.manas_editor.set_note(note)
+        self.win.manas_editor.editor.load_html("<p>brand new body</p>")
+        self.win.manas_editor._autosave_save()
+        saved = store.get_note(note.id)
+        self.assertIn("brand new body", saved.content_html)
 
     def test_note_click_loads_editor_not_page(self):
         lib = self.win.library()

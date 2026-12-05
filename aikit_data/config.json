@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "engine": {
+    "provider": "gemini",
+    "model": "gemini-3.1-flash-lite"
+  },
+  "providers": {
+    "openai": {
+      "base_url": "https://api.openai.com/v1",
+      "models": [],
+      "default_model": ""
+    },
+    "anthropic": {
+      "base_url": "https://api.anthropic.com/v1",
+      "models": [],
+      "default_model": ""
+    },
+    "gemini": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "models": [
+        "antigravity-preview-05-2026",
+        "antigravity-preview-09-2026",
+        "antigravity-preview-latest",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.5-pro",
+        "gemini-3-flash-preview",
+        "gemini-3.1-flash-lite",
+        "gemini-3.1-flash-lite-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-3.1-pro-preview-customtools",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-4-neon",
+        "gemini-flash-latest",
+        "gemini-flash-lite-latest",
+        "gemini-nano-banana-2.1",
+        "gemini-pro-latest",
+        "gemma-4-26b-a4b-it",
+        "gemma-4-31b-it",
+        "nano-banana-pro-preview"
+      ],
+      "default_model": "gemini-3.1-flash-lite",
+      "model_status": {
+        "antigravity-preview-05-2026": false,
+        "antigravity-preview-09-2026": false,
+        "antigravity-preview-latest": false,
+        "gemini-2.5-flash": false,
+        "gemini-2.5-flash-lite": false,
+        "gemini-2.5-pro": false,
+        "gemini-3-flash-preview": false,
+        "gemini-3.1-flash-lite": false,
+        "gemini-3.1-flash-lite-preview": true,
+        "gemini-3.1-pro-preview": false,
+        "gemini-3.1-pro-preview-customtools": false,
+        "gemini-3.5-flash": false,
+        "gemini-3.5-flash-lite": true,
+        "gemini-3.6-flash": false,
+        "gemini-3.7-flash": false,
+        "gemini-3.8-flash": false,
+        "gemini-4-argon": false,
+        "gemini-4-carbon": false,
+        "gemini-4-hydrogen": false,
+        "gemini-4-neon": false,
+        "gemini-flash-latest": false,
+        "gemini-flash-lite-latest": true,
+        "gemini-nano-banana-2.1": false,
+        "gemini-pro-latest": false,
+        "gemma-4-26b-a4b-it": false,
+        "gemma-4-31b-it": false,
+        "nano-banana-pro-preview": false
+      }
+    },
+    "ollama": {
+      "base_url": "http://localhost:11434",
+      "models": [],
+      "default_model": ""
+    }
+  },
+  "generation": {
+    "temperature": 1.0,
+    "max_tokens": 65536,
+    "timeout_s": 600,
+    "max_tool_steps": 12,
+    "auto": true
+  },
+  "style": "You are free to do as you see fit",
+  "edit_scope": "heavy",
+  "editor": {
+    "insert_prompt": true,
+    "insert_reply": true,
+    "insert_at": "end",
+    "confirm": "destructive",
+    "context_chars": 120000,
+    "append_prompt": true,
+    "append_reply": true,
+    "prompt_label": "**You**",
+    "reply_label": "**AI**"
+  }
+}
