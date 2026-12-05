@@ -12,7 +12,7 @@ import unittest
 import _path  # noqa: F401
 import tfcc_core
 
-APP = pathlib.Path(_path.ROOT, "transcript_cleaner.py")
+APP = pathlib.Path(_path.ROOT, "_archive", "legacy", "transcript_cleaner.py")
 CORE = pathlib.Path(_path.ROOT, "tfcc_core.py")
 
 

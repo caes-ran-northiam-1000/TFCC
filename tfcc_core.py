@@ -1,7 +1,7 @@
 """TFCC core: headless transcript fetch, clean and cite logic.
 
 Nothing in this module imports Qt, so it can be tested and reused without the
-GUI. The Qt app (transcript_cleaner.py) builds on it.
+GUI. The archived legacy Qt app (_archive/legacy/transcript_cleaner.py) built on it.
 """
 
 from __future__ import annotations

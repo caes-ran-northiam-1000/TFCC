@@ -1,13 +1,26 @@
 # -*- mode: python ; coding: utf-8 -*-
 # PyInstaller spec for TFCC Studio:  pyinstaller studio.spec
-# Produces a single-folder app bundle including rama_shell_v4 and the tfcc package.
+# Produces a single-folder app bundle including rama_shell_v5 and the TFCC packages.
 
 a = Analysis(
     ['studio.py'],
     pathex=[],
     binaries=[],
-    datas=[('rama_shell_v4', 'rama_shell_v4'), ('tfcc', 'tfcc'), ('tfcc_core.py', '.')],
-    hiddenimports=['youtube_transcript_api', 'tfcc.sources.youtube'],
+    datas=[
+        ('rama_shell_v5', 'rama_shell_v5'),
+        ('tfcc', 'tfcc'),
+        ('aikit', 'aikit'),
+        ('components', 'components'),
+        ('workspaces', 'workspaces'),
+        ('manas_notes', 'manas_notes'),
+        ('tfcc_core.py', '.'),
+    ],
+    hiddenimports=[
+        'youtube_transcript_api',
+        'tfcc.sources.youtube',
+        'tfcc.sources.ytdlp',
+        'tfcc.sources.audio',
+    ],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],

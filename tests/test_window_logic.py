@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import _path  # noqa: F401
 import tfcc_core as core
 
-APP = pathlib.Path(_path.ROOT, "transcript_cleaner.py")
+APP = pathlib.Path(_path.ROOT, "_archive", "legacy", "transcript_cleaner.py")
 METHODS = ["_input_matches_current", "_update_history_note", "_record_history",
            "_clean", "_fetch"]
 

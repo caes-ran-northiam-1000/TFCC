@@ -6,7 +6,7 @@ collect it into a searchable library or a batch corpus.
 ## Quick start
 
 ```bash
-python -m unittest discover -s tests -p "test_*.py"      # 224 tests, no network, no Qt
+python -m unittest discover -s tests -p "test_*.py"      # 274 tests, offscreen Qt
 
 python -m tfcc clean lecture.srt --format md             # clean a local file
 python -m tfcc fetch "https://youtu.be/ID" --library lib.db --tag history
@@ -46,7 +46,7 @@ The default library is `~/.tfcc/library.db`. Importing the 1.x history:
 | `tfcc/session.py` | Qt-free studio helpers: fetch, clean, render, cite, diff, quality, export — shared by the GUI. |
 | `studio.py` | TFCC Studio desktop app (PySide6 + rama_shell_v5): editor, library, document and batch pages. |
 | `tfcc_core.py` | The 1.x API, kept so the old Qt app still runs. Re-exports the pipeline. |
-| `transcript_cleaner.py` | The 1.x Qt app. Superseded by `studio.py`; kept for reference. |
+| `_archive/legacy/transcript_cleaner.py` | The 1.x Qt app, archived after the 2.x `studio.py` became primary. |
 
 ## Desktop app
 
@@ -134,7 +134,7 @@ You didn't answer the five questions, so these are defaults:
 
 ## What was tested here, and what wasn't
 
-Tested (224 tests, all passing on Linux, Python 3.12):
+Tested (274 tests discovered with the current suite; 3 live or platform tests skipped by default):
 - Cleaning, presets, dedupe, speakers, timing, golden outputs for the sample and SRT/VTT fixtures.
 - Library: dedupe, search, tags, collections, delete, legacy import, concurrent writes.
 - Sources: YouTube with fake transcript and metadata APIs; web with fake HTTP (cache, robots, paywall, boilerplate); a messy saved page through the stdlib parser; the extraction chain with fake trafilatura (success, empty, error, missing) and missing readability; SRT, VTT, Markdown, plain text, docx.
