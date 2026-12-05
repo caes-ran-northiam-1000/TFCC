@@ -182,6 +182,13 @@ class VRIEViewer(QWidget):
         self._rendered_len = 0
         self.browser.setHtml(self._wrap(markdown_to_html(self._raw)))
 
+    def set_transcript(self, html: str, markdown: str) -> None:
+        """Display a chat transcript while retaining its semantic Markdown."""
+        self._raw = markdown or ""
+        self._pending = ""
+        self._rendered_len = len(self._raw)
+        self.browser.setHtml(html)
+
     def append_markdown(self, chunk: str) -> None:
         """Stream a chunk; rendered on the next flush tick."""
         if not chunk:

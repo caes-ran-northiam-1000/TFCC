@@ -6,18 +6,23 @@ from html import escape
 import time
 from urllib.parse import quote
 
-from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer, Signal, QUrl
+from PySide6.QtCore import (
+    QEasingCurve, QEvent, QRectF, QSize, Qt, QPropertyAnimation, QTimer,
+    Signal, QUrl,
+)
 from PySide6.QtGui import (
     QColor, QDesktopServices, QFont, QFontMetrics, QPainter, QPainterPath,
     QPalette,
 )
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QGridLayout, QMessageBox, QMenu, QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate,
+    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QListWidget, QListWidgetItem, QGridLayout, QMessageBox, QMenu,
+    QPlainTextEdit, QPushButton, QSplitter, QStyledItemDelegate,
     QSizePolicy, QStyle, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget,
     QStackedWidget,
 )
 
+from components.squircle.ui import SquircleButton, theme as squircle_theme
 from ..core.doc_tools import DocumentTools
 from ..core.markdown_renderer import MarkdownRenderer
 from ..core.prompts import CHAT_SUFFIX, build_note_system, build_style
@@ -98,7 +103,7 @@ class _ConversationDelegate(QStyledItemDelegate):
         metrics = QFontMetrics(font)
         left = rect.left() + 10
         if unread:
-            painter.setBrush(QColor("#4f8cff"))
+            painter.setBrush(QColor(palette.color(QPalette.ColorRole.Highlight)))
             painter.setPen(Qt.PenStyle.NoPen)
             painter.drawEllipse(left, rect.top() + 13, 7, 7)
             left += 13
@@ -232,13 +237,18 @@ class AIChatPage(QWidget):
         self._busy = False
         self._enter_sends = True
         self._current_prompt = ""
+        self._failed_request: tuple[str, str] | None = None
         self._active_conversation_id = ""
         self._unread_conversations: set[str] = set()
         self._known_assistant_ids: dict[str, str] = {}
         self._sidebar_collapsed = False
-        
-        # Enhanced markdown renderer
-        self._markdown_renderer = MarkdownRenderer(theme="dark")
+        self._markdown_renderer = MarkdownRenderer(theme=squircle_theme.name)
+        self._markdown_palette = QPalette()
+        self._sidebar_animation: QPropertyAnimation | None = None
+        self._edit_conversation_id = ""
+        self._edit_message_id = ""
+        self._renaming = False
+        self._expanded_reasoning: set[str] = set()
         
         # Debounced streaming
         self._debounce_timer = QTimer(self)
@@ -249,11 +259,15 @@ class AIChatPage(QWidget):
 
         self.setObjectName("AIKitChatPage")
         self.setStyleSheet("""
-            QWidget#AIKitChatPage { background: palette(window); }
+            QWidget#AIKitChatPage { background: palette(window); color: palette(text); }
             QListWidget { border: 0; background: palette(base); padding: 4px; }
             QTextBrowser { border: 0; background: transparent; padding: 0; }
-            QPlainTextEdit { border: 1px solid palette(mid); border-radius: 8px; padding: 8px; }
+            QPlainTextEdit { border: 1px solid palette(mid); border-radius: 12px; padding: 8px; }
             QPushButton { padding: 6px 12px; }
+            QFrame#AIChatStatusBar, QFrame#AIChatInlineEdit {
+                background: palette(base); border: 1px solid palette(mid); border-radius: 12px;
+            }
+            QFrame#AIChatStatusBar[severity="error"] { border-color: palette(highlight); }
             QSplitter#aiSplit::handle { background: transparent; }
             QSplitter#aiSplit::handle:hover { background: transparent; }
         """)
@@ -272,18 +286,34 @@ class AIChatPage(QWidget):
         side.setAlignment(Qt.AlignmentFlag.AlignTop)
         side_head = QHBoxLayout()
         # Toggle first so it keeps one fixed x-position in both states.
-        self._side_toggle = QPushButton("❮")
+        self._side_toggle = SquircleButton("‹", variant="ghost", radius=10)
         self._side_toggle.setToolTip("Collapse conversations")
-        self._side_toggle.setFixedWidth(32)
+        self._side_toggle.setFixedSize(32, 32)
         self._side_toggle.clicked.connect(self._toggle_sidebar)
         side_head.addWidget(self._side_toggle)
         self.side_title = QLabel("Conversations")
         side_head.addWidget(self.side_title, 1)
-        self.new_button = QPushButton("+")
+        self.new_button = SquircleButton("+", variant="ghost", radius=10)
         self.new_button.setToolTip("New conversation")
-        self.new_button.setFixedWidth(32)
+        self.new_button.setFixedSize(32, 32)
         side_head.addWidget(self.new_button)
         side.addLayout(side_head)
+        self._rename_editor = QLineEdit()
+        self._rename_editor.setPlaceholderText("Conversation name")
+        self._rename_editor.hide()
+        side.addWidget(self._rename_editor)
+        self._rename_actions_widget = QWidget(sidebar)
+        rename_actions = QHBoxLayout(self._rename_actions_widget)
+        rename_actions.setContentsMargins(0, 0, 0, 0)
+        rename_actions.addStretch(1)
+        self._rename_cancel_button = SquircleButton(
+            "Cancel", variant="ghost", radius=10, parent=self._rename_actions_widget)
+        self._rename_save_button = SquircleButton(
+            "Save", variant="filled", radius=10, parent=self._rename_actions_widget)
+        rename_actions.addWidget(self._rename_cancel_button)
+        rename_actions.addWidget(self._rename_save_button)
+        self._rename_actions_widget.hide()
+        side.addWidget(self._rename_actions_widget)
         
         # Search box
         self.search_box = QLineEdit()
@@ -292,7 +322,10 @@ class AIChatPage(QWidget):
         side.addWidget(self.search_box)
         
         # Filter dropdown
-        self.filter_combo = QComboBox()
+        try:
+            self.filter_combo = _SquircleCombo()
+        except Exception:  # noqa: BLE001 — squircle selector unavailable
+            self.filter_combo = QComboBox()
         self.filter_combo.addItem("All conversations")
         self.filter_combo.addItem("Recent (7 days)")
         self.filter_combo.addItem("With images")
@@ -314,7 +347,8 @@ class AIChatPage(QWidget):
         side.addWidget(self.conversation_list, 1)
         self._side_extras = [self.side_title, self.new_button, self.search_box,
                              self.filter_combo,
-                             self.conversation_list]
+                             self.conversation_list, self._rename_editor,
+                             self._rename_actions_widget]
         self._sidebar = sidebar
         self._sidebar.setMinimumWidth(180)
         self._sidebar.setMaximumWidth(420)
@@ -330,8 +364,8 @@ class AIChatPage(QWidget):
         self._top_overlay.setObjectName("AIChatTopOverlay")
         self._top_overlay.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._top_overlay.setStyleSheet(
-            "QFrame#AIChatTopOverlay { background: rgba(110,110,110,0.24); "
-            "border: 1px solid rgba(150,150,150,0.35); border-radius: 14px; }")
+            "QFrame#AIChatTopOverlay { background: palette(window); "
+            "border: 1px solid palette(mid); border-radius: 14px; }")
         controls = QHBoxLayout(self._top_overlay)
         controls.setContentsMargins(10, 7, 10, 7)
         controls.setSpacing(8)
@@ -368,7 +402,7 @@ class AIChatPage(QWidget):
         self.canvas_frame = QFrame()
         self.canvas_frame.setObjectName("AIChatCanvasFrame")
         self.canvas_frame.setStyleSheet(
-            "QFrame#AIChatCanvasFrame { background: transparent; border: 0; border-radius: 0; }")
+            "QFrame#AIChatCanvasFrame { background: transparent; border: 0; }")
         canvas_layout = QVBoxLayout(self.canvas_frame)
         canvas_layout.setContentsMargins(0, 0, 0, 0)
         canvas_layout.addWidget(self._content_stack, 1)
@@ -408,7 +442,8 @@ class AIChatPage(QWidget):
             composer_layout.addWidget(self.composer)
             composer_footer = QHBoxLayout()
             composer_footer.addStretch(1)
-            self._fallback_send_button = QPushButton("Send")
+            self._fallback_send_button = SquircleButton(
+                "Send", variant="filled", radius=12)
             self._fallback_send_button.clicked.connect(self._fallback_send_or_stop)
             composer_footer.addWidget(self._fallback_send_button)
             composer_layout.addLayout(composer_footer)
@@ -422,6 +457,42 @@ class AIChatPage(QWidget):
         bottom_layout = QVBoxLayout(self._bottom_overlay)
         bottom_layout.setContentsMargins(0, 0, 0, 16)
         bottom_layout.setSpacing(6)
+        self._status_bar = QFrame(self._bottom_overlay)
+        self._status_bar.setObjectName("AIChatStatusBar")
+        status_layout = QHBoxLayout(self._status_bar)
+        status_layout.setContentsMargins(10, 4, 10, 4)
+        status_layout.setSpacing(8)
+        self._status_label = QLabel()
+        self._status_label.setWordWrap(True)
+        status_layout.addWidget(self._status_label, 1)
+        self._status_actions = QHBoxLayout()
+        self._status_actions.setSpacing(6)
+        status_layout.addLayout(self._status_actions)
+        self._status_bar.hide()
+        bottom_layout.addWidget(self._status_bar)
+        self._edit_panel = QFrame(self._bottom_overlay)
+        self._edit_panel.setObjectName("AIChatInlineEdit")
+        edit_layout = QVBoxLayout(self._edit_panel)
+        edit_layout.setContentsMargins(10, 8, 10, 8)
+        edit_header = QHBoxLayout()
+        edit_header.addWidget(QLabel("Edit previous message"))
+        edit_header.addStretch(1)
+        self._edit_cancel_button = SquircleButton(
+            "Cancel", variant="ghost", radius=10, parent=self._edit_panel)
+        edit_header.addWidget(self._edit_cancel_button)
+        edit_layout.addLayout(edit_header)
+        self._inline_editor = QPlainTextEdit(self._edit_panel)
+        self._inline_editor.setFixedHeight(76)
+        edit_layout.addWidget(self._inline_editor)
+        edit_actions = QHBoxLayout()
+        edit_actions.addStretch(1)
+        self._edit_save_button = SquircleButton(
+            "Save and regenerate", variant="filled", radius=10,
+            parent=self._edit_panel)
+        edit_actions.addWidget(self._edit_save_button)
+        edit_layout.addLayout(edit_actions)
+        self._edit_panel.hide()
+        bottom_layout.addWidget(self._edit_panel)
         bottom_layout.addWidget(loader_row)
         bottom_layout.addWidget(self._composer_container)
         main_layout.addWidget(self._bottom_overlay, 0, 0, Qt.AlignmentFlag.AlignBottom)
@@ -440,6 +511,10 @@ class AIChatPage(QWidget):
         self.setTabOrder(self.search_box, self.conversation_list)
 
         self.new_button.clicked.connect(self.new_conversation)
+        self._rename_cancel_button.clicked.connect(self._cancel_rename)
+        self._rename_save_button.clicked.connect(self._save_rename)
+        self._edit_cancel_button.clicked.connect(self._cancel_inline_edit)
+        self._edit_save_button.clicked.connect(self._save_inline_edit)
         self.conversation_list.currentItemChanged.connect(self._on_conversation_selected)
         self.provider_combo.currentIndexChanged.connect(self._provider_changed)
         self.model_combo.currentIndexChanged.connect(self._model_changed)
@@ -449,6 +524,13 @@ class AIChatPage(QWidget):
         self.controller.run_failed.connect(self._on_failed)
         self.controller.busy_changed.connect(self._on_busy)
         self._tool_events = []  # Store tool events for display
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._hide_status)
+        squircle_theme.changed.connect(self._apply_chat_theme)
+        palette_changed = getattr(QApplication.instance(), "paletteChanged", None)
+        if palette_changed is not None:
+            palette_changed.connect(self._apply_chat_theme)
 
         unsubscribe = self.kit.conversations.subscribe(self.refresh_conversations)
         self.destroyed.connect(lambda _obj=None, unsubscribe=unsubscribe: unsubscribe())
@@ -461,6 +543,7 @@ class AIChatPage(QWidget):
             self._load_conversation(items[0]["id"])
         else:
             self.new_conversation()
+        self._apply_chat_theme()
 
     def bind_editor(self, adapter) -> None:
         """Attach the currently open document so the chat can operate on it via tools."""
@@ -468,6 +551,68 @@ class AIChatPage(QWidget):
 
     def unbind_editor(self) -> None:
         self.editor_adapter = None
+
+    def _apply_chat_theme(self, *_args) -> None:
+        tokens = squircle_theme.t
+        palette = QPalette(QApplication.palette())
+        colors = {
+            QPalette.ColorRole.Window: tokens.bg,
+            QPalette.ColorRole.Base: tokens.panel,
+            QPalette.ColorRole.AlternateBase: tokens.hover,
+            QPalette.ColorRole.Button: tokens.panel,
+            QPalette.ColorRole.Text: tokens.text,
+            QPalette.ColorRole.ButtonText: tokens.text,
+            QPalette.ColorRole.PlaceholderText: tokens.text_muted,
+            QPalette.ColorRole.Mid: tokens.border,
+            QPalette.ColorRole.Highlight: tokens.accent,
+            QPalette.ColorRole.HighlightedText: tokens.accent_text,
+        }
+        for role, color in colors.items():
+            palette.setColor(role, QColor(color))
+        self.setPalette(palette)
+        self._markdown_palette = palette
+        self._markdown_renderer.theme = squircle_theme.name
+        for widget in (self.transcript, getattr(self.transcript, "browser", None)):
+            if isinstance(widget, QWidget):
+                widget.setPalette(palette)
+        rich_page = getattr(self.transcript, "rich_page", None)
+        if rich_page is not None:
+            rich_page.set_theme(squircle_theme.name)
+        if hasattr(self, "_conversation_id") and self._conversation_id:
+            conv = self.kit.conversations.load(self._conversation_id) or {}
+            self._render(
+                conv.get("messages", []),
+                self._stream_text if self._busy else "",
+                self._tool_events if self._busy else [],
+            )
+
+    def _show_status(self, message: str, *, error: bool = False,
+                     actions: tuple[tuple[str, object], ...] = (),
+                     timeout_ms: int = 5500) -> None:
+        self._status_timer.stop()
+        while self._status_actions.count():
+            item = self._status_actions.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._status_label.setText(message)
+        self._status_bar.setProperty("severity", "error" if error else "info")
+        self._status_bar.style().unpolish(self._status_bar)
+        self._status_bar.style().polish(self._status_bar)
+        for label, callback in actions:
+            button = SquircleButton(
+                label, variant="filled" if error else "outline", radius=10,
+                parent=self._status_bar)
+            button.clicked.connect(
+                lambda _checked=False, fn=callback: (self._hide_status(), fn()))
+            self._status_actions.addWidget(button)
+        self._status_bar.show()
+        if timeout_ms > 0 and not actions:
+            self._status_timer.start(timeout_ms)
+
+    def _hide_status(self) -> None:
+        self._status_timer.stop()
+        self._status_bar.hide()
 
     _SIDEBAR_COLLAPSED_W = 44
 
@@ -500,7 +645,7 @@ class AIChatPage(QWidget):
             "Explain this concept with a simple example.",
         )
         for prompt in suggestions:
-            button = QPushButton(prompt)
+            button = SquircleButton(prompt, variant="outline", radius=14)
             button.setMaximumWidth(520)
             button.clicked.connect(
                 lambda _checked=False, value=prompt: self._suggest_prompt(value))
@@ -602,6 +747,17 @@ class AIChatPage(QWidget):
             self._edit_message(message_id)
         elif action == "retry" and not self._busy:
             self._retry_message(message_id)
+        elif action == "toggle-reasoning":
+            if message_id in self._expanded_reasoning:
+                self._expanded_reasoning.remove(message_id)
+            else:
+                self._expanded_reasoning.add(message_id)
+            conv = self.kit.conversations.load(self._conversation_id) or {}
+            self._render(
+                conv.get("messages", []),
+                self._stream_text if self._busy else "",
+                self._tool_events if self._busy else [],
+            )
 
     def _copy_message(self, message_id: str, role: str) -> None:
         conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
@@ -637,11 +793,16 @@ class AIChatPage(QWidget):
     def _toggle_sidebar(self) -> None:
         collapsed = not self._sidebar_collapsed
         self._sidebar_collapsed = collapsed
-        self._side_toggle.setText("❯" if collapsed else "❮")
+        self._side_toggle.setText("›" if collapsed else "‹")
         self._side_toggle.setToolTip(
             "Expand conversations" if collapsed else "Collapse conversations")
         for w in self._side_extras:
-            w.setVisible(not collapsed)
+            if w in (self._rename_editor, self._rename_actions_widget):
+                w.setVisible(not collapsed and self._renaming)
+            elif w is self.side_title:
+                w.setVisible(not collapsed and not self._renaming)
+            else:
+                w.setVisible(not collapsed)
         # A hidden widget keeps its stretch factor and the box layout then
         # spreads the remaining items out — zero it while collapsed so the
         # toggle button stays in the same spot.
@@ -651,18 +812,36 @@ class AIChatPage(QWidget):
             sizes = self.splitter.sizes()
             if sizes and sizes[0] >= 180:
                 self._sidebar_width = min(sizes[0], 420)
-            w = self._SIDEBAR_COLLAPSED_W
-            self._sidebar.setMinimumWidth(w)
-            self._sidebar.setMaximumWidth(w)
+            target_width = self._SIDEBAR_COLLAPSED_W
         else:
-            self._sidebar.setMinimumWidth(180)
-            self._sidebar.setMaximumWidth(420)
-            w = min(max(self._sidebar_width, 180), 420)
-            total = self.splitter.width() - self.splitter.handleWidth()
-            if total > w:
-                self.splitter.setSizes([w, total - w])
+            target_width = min(max(self._sidebar_width, 180), 420)
+        if self._sidebar_animation is not None:
+            self._sidebar_animation.stop()
+        start_width = max(self._sidebar.width(), 1)
+        self._sidebar.setMinimumWidth(0)
+        self._sidebar.setMaximumWidth(start_width)
+        animation = QPropertyAnimation(self._sidebar, b"maximumWidth", self)
+        animation.setDuration(220)
+        animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        animation.setStartValue(start_width)
+        animation.setEndValue(target_width)
+        self._sidebar_animation = animation
+
+        def finish() -> None:
+            if collapsed:
+                self._sidebar.setMinimumWidth(target_width)
+                self._sidebar.setMaximumWidth(target_width)
             else:
-                self._sidebar.resize(w, self._sidebar.height())
+                self._sidebar.setMinimumWidth(180)
+                self._sidebar.setMaximumWidth(420)
+                total = self.splitter.width() - self.splitter.handleWidth()
+                if total > target_width:
+                    self.splitter.setSizes([target_width, total - target_width])
+                else:
+                    self._sidebar.resize(target_width, self._sidebar.height())
+
+        animation.finished.connect(finish)
+        animation.start()
         self._side_toggle.setAccessibleName(
             "Expand conversations" if collapsed else "Collapse conversations")
 
@@ -831,24 +1010,54 @@ class AIChatPage(QWidget):
         conv = self.kit.conversations.load(self._conversation_id)
         if not conv:
             return
-        title, ok = QInputDialog.getText(self, "Rename conversation", "Title:", text=conv.get("title", ""))
-        if ok and title.strip():
-            self.kit.conversations.rename(self._conversation_id, title)
+        self._renaming = True
+        self.side_title.hide()
+        self._rename_editor.setText(conv.get("title", ""))
+        self._rename_editor.show()
+        self._rename_actions_widget.show()
+        self._rename_editor.setFocus()
+        self._rename_editor.selectAll()
+
+    def _cancel_rename(self) -> None:
+        self._renaming = False
+        self._rename_editor.hide()
+        self._rename_actions_widget.hide()
+        if not self._sidebar_collapsed:
+            self.side_title.show()
+
+    def _save_rename(self) -> None:
+        title = self._rename_editor.text().strip()
+        if not title:
+            self._show_status("Enter a conversation name.", error=True)
+            self._rename_editor.setFocus()
+            return
+        self.kit.conversations.rename(self._conversation_id, title)
+        self._cancel_rename()
+        self._show_status("Conversation renamed.")
 
     def delete_conversation(self) -> None:
         if not self._conversation_id:
             return
-        answer = QMessageBox.question(self, "Delete conversation?", "This conversation will be deleted.",
-                                      QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                                      QMessageBox.StandardButton.No)
-        if answer == QMessageBox.StandardButton.Yes:
-            self.kit.conversations.delete(self._conversation_id)
+        conversation_id = self._conversation_id
+        self._show_status(
+            "Delete this conversation? This action cannot be undone.",
+            error=True,
+            actions=(("Delete", lambda: self._delete_conversation(conversation_id)),
+                     ("Cancel", self._hide_status)),
+        )
+
+    def _delete_conversation(self, conversation_id: str) -> None:
+        self.kit.conversations.delete(conversation_id)
+        if self._conversation_id == conversation_id:
             self._conversation_id = ""
             remaining = self.kit.conversations.list()
             if remaining:
                 self._load_conversation(remaining[0]["id"])
             else:
                 self.new_conversation()
+        else:
+            self.refresh_conversations()
+        self._show_status("Conversation deleted.")
 
     @staticmethod
     def _message_time(message: dict) -> str:
@@ -862,7 +1071,7 @@ class AIChatPage(QWidget):
         """Build semantic Markdown for VRIE, never pre-rendered HTML."""
         parts = []
         for message in messages:
-            role = "You" if message.get("role") == "user" else "AI"
+            role = "You" if message.get("role") == "user" else "Assistant"
             timestamp = self._message_time(message)
             suffix = f" · {timestamp}" if timestamp else ""
             content = str(message.get("text", "")).strip()
@@ -870,24 +1079,30 @@ class AIChatPage(QWidget):
                 content = f"*{len(message['images'])} image attachment(s)*\n\n{content}".strip()
             if not content:
                 content = "*(empty message)*"
-            if message.get("role") == "user":
-                content = "\n".join(f"> {line}" if line else ">" for line in content.splitlines())
             entry = f"#### {role}{suffix}\n\n{content}"
             if message.get("reasoning"):
-                entry += f"\n\n**Reasoning**\n\n{message['reasoning']}"
+                message_id = str(message.get("id", ""))
+                expanded = message_id in self._expanded_reasoning
+                label = "Hide reasoning" if expanded else "Show reasoning"
+                toggle_uri = self._message_action_uri(
+                    "toggle-reasoning", message_id)
+                entry += f"\n\n[{label}]({toggle_uri})"
+                if expanded:
+                    entry += f"\n\n{message['reasoning']}"
             if message.get("total_tokens"):
                 entry += f"\n\n*{message['total_tokens']} tokens*"
             entry += self._message_actions_markdown(message)
             parts.append(entry)
         if tool_events:
-            parts.extend(
-                f"> Tool **{event.get('name', 'unknown')}** · "
-                f"{'running' if event.get('phase') == 'start' else 'complete'}"
-                for event in tool_events)
+            names = list(dict.fromkeys(
+                str(event.get("name", "tool")) for event in tool_events))
+            label = ", ".join(names)
+            parts.append(
+                f"> **Tools {'running' if self._busy else 'used'}:** {label}")
         if pending or self._busy:
             status = "Streaming" if pending else "Thinking"
             content = pending.strip() or "Waiting for the first response token…"
-            parts.append(f"#### AI · {status}\n\n{content}")
+            parts.append(f"#### Assistant · {status}\n\n{content} ▍")
         return "\n\n".join(parts)
 
     def _markdown(self, messages, pending: str = "", tool_events: list = None) -> str:
@@ -899,7 +1114,7 @@ class AIChatPage(QWidget):
         
         for message in messages:
             user_message = message.get("role") == "user"
-            role = "You" if user_message else "AI"
+            role = "You" if user_message else "Assistant"
             timestamp = self._message_time(message)
             timestamp_html = (
                 f'<span class="message-time">{timestamp}</span>' if timestamp else "")
@@ -913,14 +1128,21 @@ class AIChatPage(QWidget):
             # Render reasoning chain if present (for o1/o3 models)
             reasoning_html = ""
             if message.get("reasoning"):
-                reasoning = message["reasoning"]
-                rendered_reasoning = self._markdown_renderer.render(reasoning, include_images=False)
-                reasoning_html = f'''
-                <details class="reasoning-details">
-                    <summary class="reasoning-summary">🧠 Reasoning Chain</summary>
-                    <div class="reasoning-content">{rendered_reasoning}</div>
-                </details>
-                '''
+                message_id = str(message.get("id", ""))
+                expanded = message_id in self._expanded_reasoning
+                label = "Hide reasoning" if expanded else "Show reasoning"
+                toggle_uri = self._message_action_uri(
+                    "toggle-reasoning", message_id)
+                reasoning_html = (
+                    '<div class="reasoning-details">'
+                    f'<a href="{escape(toggle_uri, quote=True)}" '
+                    f'class="reasoning-summary">{label}</a>')
+                if expanded:
+                    rendered_reasoning = self._markdown_renderer.render(
+                        str(message["reasoning"]), include_images=False)
+                    reasoning_html += (
+                        f'<div class="reasoning-content">{rendered_reasoning}</div>')
+                reasoning_html += "</div>"
             
             # Render markdown to HTML
             rendered_content = self._markdown_renderer.render(content, include_images=False)
@@ -936,31 +1158,35 @@ class AIChatPage(QWidget):
                 metadata = f'<div class="message-metadata">{tt} tokens ({pt} + {ct})</div>'
             
             role_class = "user-message" if user_message else "assistant-message"
+            card_color = squircle_theme.t.pressed if user_message else squircle_theme.t.panel
+            card_border = squircle_theme.t.accent if user_message else squircle_theme.t.border
             parts.append(
-                f'<div class="message-block {role_class}">'
-                f'<h3 class="message-role">{role}{timestamp_html}</h3>'
+                f'<div class="message-block {role_class}" style="margin:14px 0;padding:16px;'
+                f'border:1px solid {card_border};border-radius:16px;background:{card_color};">'
+                f'<h3 class="message-role" style="font-size:13px;font-weight:600;'
+                f'margin:0 0 10px;color:{squircle_theme.t.text}">'
+                f'{role}{timestamp_html}</h3>'
                 f'{reasoning_html}{rendered_content}{metadata}{message_actions}</div>')
         
-        # Render active tool events
+        # Keep tool activity available without repeating argument/result payloads.
         if tool_events:
-            for event in tool_events:
-                name = event.get("name", "unknown")
-                args = event.get("args", {})
-                phase = event.get("phase", "start")
-                status = "🔄" if phase == "start" else "✅"
-                args_str = str(args)[:100] if args else ""
-                parts.append(f'<div class="tool-event"><span class="tool-name">{status} {name}</span><div class="tool-args">{args_str}</div></div>')
+            names = list(dict.fromkeys(
+                escape(str(event.get("name", "tool"))) for event in tool_events))
+            state = "running" if self._busy else "used"
+            parts.append(
+                f'<details class="tool-event"><summary>Tools {state} '
+                f'({len(tool_events)})</summary><p>{", ".join(names)}</p></details>')
         
         if pending:
             rendered_pending = self._markdown_renderer.render(pending, include_images=False)
             parts.append(
                 '<div class="message-block assistant-message streaming-message">'
-                '<h3 class="message-role">AI <span class="streaming-label">Streaming</span></h3>'
-                f'{rendered_pending}</div>')
+                '<h3 class="message-role">Assistant <span class="streaming-label">Streaming</span></h3>'
+                f'{rendered_pending}<span class="streaming-cursor">▍</span></div>')
         elif self._busy:
             parts.append(
                 '<div class="message-block assistant-message streaming-message">'
-                '<h3 class="message-role">AI <span class="streaming-label">Thinking</span></h3>'
+                '<h3 class="message-role">Assistant <span class="streaming-label">Thinking</span></h3>'
                 '<p>Waiting for the first response token…</p></div>')
         
         html = "\n".join(parts)
@@ -970,7 +1196,7 @@ class AIChatPage(QWidget):
             warning = ""
             if total_tokens >= warning_threshold:
                 percentage = int((total_tokens / context_limit) * 100)
-                warning = f' <span class="warning">⚠️ {percentage}% of context limit</span>'
+                warning = f' <span class="warning">{percentage}% of context limit</span>'
             total_html = f'<div class="conversation-tokens">Total: {total_tokens} tokens{warning}</div>'
             html = total_html + html
         
@@ -982,33 +1208,35 @@ class AIChatPage(QWidget):
         html = self._markdown(messages, pending, tool_events or [])
         
         # Add CSS for enhanced rendering
-        css = self._markdown_renderer.get_css()
+        css = self._markdown_renderer.get_css(self._markdown_palette)
+        css = css.removeprefix("<style>").removesuffix("</style>")
+        t = squircle_theme.t
         full_html = f"""
         <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; }}
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; color: {t.text}; background: transparent; }}
         {css}
-        .message-block {{ margin: 16px 0; padding: 16px; border-radius: 8px; background: rgba(127, 127, 127, 0.05); }}
-        .user-message {{ background: rgba(92, 130, 230, 0.10); border-left: 3px solid #5c82e6; }}
-        .assistant-message {{ background: rgba(127, 127, 127, 0.05); border-left: 3px solid rgba(127, 127, 127, 0.3); }}
-        .message-role {{ font-size: 14px; font-weight: 600; margin: 0 0 12px 0; color: #888; text-transform: uppercase; letter-spacing: 0.5px; }}
-        .message-time {{ float: right; font-size: 11px; font-weight: 400; color: #777; letter-spacing: 0; }}
-        .message-actions {{ margin-top: 12px; font-size: 11px; color: #888; }}
-        .message-actions a {{ color: #888; text-decoration: none; padding: 3px 6px; }}
-        .message-actions a:hover {{ color: #5c82e6; text-decoration: underline; }}
-        .streaming-label {{ color: #5c82e6; font-size: 11px; font-weight: 500; }}
-        .message-metadata {{ font-size: 11px; color: #666; margin-top: 8px; }}
-        .conversation-tokens {{ font-size: 12px; color: #888; padding: 8px 12px; background: rgba(127, 127, 127, 0.1); border-radius: 4px; margin-bottom: 16px; }}
-        .warning {{ color: #ff6b6b; font-weight: 600; }}
-        .reasoning-details {{ margin: 12px 0; }}
-        .reasoning-summary {{ cursor: pointer; color: #888; font-size: 12px; font-weight: 600; user-select: none; }}
-        .reasoning-summary:hover {{ color: #aaa; }}
-        .reasoning-content {{ margin-top: 8px; padding: 12px; background: rgba(127, 127, 127, 0.1); border-radius: 6px; font-size: 13px; }}
-        .tool-event {{ margin: 8px 0; padding: 8px 12px; background: rgba(100, 200, 100, 0.1); border-left: 3px solid #5cb85c; border-radius: 4px; }}
-        .tool-name {{ font-weight: 600; color: #5cb85c; font-size: 12px; }}
-        .tool-args {{ font-size: 11px; color: #666; margin-top: 4px; }}
+        .message-block {{ margin: 14px 0; padding: 16px; border: 1px solid {t.border}; border-radius: 16px; background: {t.panel}; animation: chat-fade-in .18s ease-out both; }}
+        .user-message {{ background: {t.pressed}; border-color: {t.accent}; }}
+        .message-role {{ font-size: 13px; font-weight: 600; margin: 0 0 10px 0; color: {t.text}; }}
+        .message-time {{ float: right; font-size: 11px; font-weight: 400; color: {t.text_muted}; }}
+        .message-actions {{ margin-top: 10px; font-size: 11px; color: {t.text_muted}; opacity: 0; transition: opacity .16s ease; }}
+        .message-block:hover .message-actions, .message-actions:focus-within {{ opacity: 1; }}
+        .message-actions a {{ color: {t.text_muted}; text-decoration: none; padding: 4px 7px; }}
+        .message-actions a:hover {{ color: {t.accent}; text-decoration: underline; }}
+        .streaming-label {{ color: {t.accent}; font-size: 11px; font-weight: 500; }}
+        .streaming-cursor {{ color: {t.accent}; animation: chat-cursor-blink 1s steps(2) infinite; }}
+        .message-metadata {{ font-size: 11px; color: {t.text_muted}; margin-top: 8px; }}
+        .conversation-tokens {{ font-size: 12px; color: {t.text_muted}; padding: 8px 12px; background: {t.hover}; border-radius: 10px; margin-bottom: 16px; }}
+        .warning {{ color: {t.accent}; font-weight: 600; }}
+        .reasoning-details, .tool-event {{ margin: 10px 0; color: {t.text_muted}; }}
+        .reasoning-summary, .tool-event summary {{ cursor: pointer; color: {t.text_muted}; font-size: 12px; font-weight: 600; user-select: none; }}
+        .reasoning-content {{ margin-top: 8px; padding: 12px; background: {t.hover}; border-radius: 10px; font-size: 13px; }}
+        @keyframes chat-fade-in {{ from {{ opacity: .7; transform: translateY(3px); }} to {{ opacity: 1; transform: translateY(0); }} }}
+        @keyframes chat-cursor-blink {{ 50% {{ opacity: 0; }} }}
         </style>
         {html}
         """
+        self._chat_document = full_html
         
         # Smart auto-scroll: detect if user was near bottom before render
         if hasattr(self.transcript, "browser"):
@@ -1019,7 +1247,11 @@ class AIChatPage(QWidget):
         was_at_bottom = bar.value() >= bar.maximum() - 100
         current_value = bar.value()
         
-        if hasattr(self.transcript, "set_markdown"):
+        if hasattr(self.transcript, "set_transcript"):
+            self.transcript.set_transcript(
+                full_html,
+                self._transcript_markdown(messages, pending, tool_events or []))
+        elif hasattr(self.transcript, "set_markdown"):
             self.transcript.set_markdown(
                 self._transcript_markdown(messages, pending, tool_events or []))
         elif hasattr(self.transcript, "setHtml"):
@@ -1054,8 +1286,7 @@ class AIChatPage(QWidget):
             conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
             messages = conv.get("messages", [])
         if not messages or messages[-1].get("role") != "user":
-            QMessageBox.information(self, "Regenerate",
-                                    "There is no previous user message to regenerate.")
+            self._show_status("There is no previous user message to regenerate.")
             return
         self._start_prompt(str(messages[-1].get("text", "")), append_user=False)
 
@@ -1074,24 +1305,56 @@ class AIChatPage(QWidget):
              and (message_id is None
                   or str(messages[i].get("id", "")) == message_id)), -1)
         if user_index < 0:
-            QMessageBox.information(self, "Edit message",
-                                    "There is no user message to edit.")
+            self._show_status("There is no user message to edit.")
             return
-        original_text = str(messages[user_index].get("text", ""))
-        new_text, ok = QInputDialog.getMultiLineText(
-            self, "Edit message", "Edit your message:", original_text
-        )
-        if ok and new_text.strip() and new_text != original_text:
-            while len(messages) > user_index + 1:
-                self.kit.conversations.pop_last(self._conversation_id)
-                messages.pop()
-            self.kit.conversations.pop_last(self._conversation_id, "user")
-            self._start_prompt(new_text, append_user=True)
+        self._edit_conversation_id = self._conversation_id
+        self._edit_message_id = str(messages[user_index].get("id", ""))
+        self._inline_editor.setPlainText(str(messages[user_index].get("text", "")))
+        self._hide_status()
+        self._edit_panel.show()
+        self._inline_editor.setFocus()
+
+    def _cancel_inline_edit(self) -> None:
+        self._edit_conversation_id = ""
+        self._edit_message_id = ""
+        self._edit_panel.hide()
+
+    def _save_inline_edit(self) -> None:
+        new_text = self._inline_editor.toPlainText().strip()
+        if self._conversation_id != self._edit_conversation_id:
+            self._show_status("Switch back to the conversation being edited.", error=True)
+            self._cancel_inline_edit()
+            return
+        conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
+        messages = conv.get("messages", [])
+        index = next(
+            (i for i, message in enumerate(messages)
+             if str(message.get("id", "")) == self._edit_message_id), -1)
+        if not new_text:
+            self._show_status("Enter a message before saving.", error=True)
+            return
+        if index < 0:
+            self._show_status("This message can no longer be edited.", error=True)
+            self._cancel_inline_edit()
+            return
+        if messages[index].get("role") != "user":
+            self._show_status("This message can no longer be edited.", error=True)
+            self._cancel_inline_edit()
+            return
+        original_text = str(messages[index].get("text", ""))
+        self._cancel_inline_edit()
+        if new_text == original_text:
+            return
+        while len(messages) > index + 1:
+            self.kit.conversations.pop_last(self._conversation_id)
+            messages.pop()
+        self.kit.conversations.pop_last(self._conversation_id, "user")
+        self._start_prompt(new_text, append_user=True)
 
     def export_conversation(self, format: str = "md") -> None:
         """Export the current conversation to a file."""
         if not self._conversation_id:
-            QMessageBox.information(self, "Export", "No conversation selected.")
+            self._show_status("No conversation selected.")
             return
         
         conv = self.kit.conversations.load(self._conversation_id)
@@ -1120,9 +1383,9 @@ class AIChatPage(QWidget):
             try:
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(content)
-                QMessageBox.information(self, "Export", f"Conversation exported to {path}")
+                self._show_status(f"Conversation exported to {path}.")
             except Exception as exc:
-                QMessageBox.warning(self, "Export failed", str(exc))
+                self._show_status(f"Export failed: {exc}", error=True, timeout_ms=0)
 
     def _export_markdown(self, conv: dict) -> str:
         """Export conversation as Markdown with metadata."""
@@ -1168,12 +1431,10 @@ class AIChatPage(QWidget):
             return
         pid, model = self._selected_engine()
         if not pid:
-            QMessageBox.information(self, "AI assistant",
-                                    "Add a provider in Settings before sending a message.")
+            self._show_status("Add a provider in Settings before sending a message.")
             return
         if not model:
-            QMessageBox.information(self, "AI assistant",
-                                    "Choose a model for the active provider.")
+            self._show_status("Choose a model for the active provider.")
             return
         history = self.kit.conversations.history_for_model(self._conversation_id, limit=40)
         
@@ -1286,6 +1547,7 @@ class AIChatPage(QWidget):
         self._stream_text += delta
         self._pending_delta = delta
         self.stream_status.setText("Streaming response…")
+        self._hide_status()
         if not self._debounce_timer.isActive():
             self._debounce_timer.start(self._debounce_ms)
 
@@ -1416,14 +1678,36 @@ class AIChatPage(QWidget):
         self._stream_text = ""
         self._active_conversation_id = ""
         self.stream_status.clear()
+        self._current_prompt = ""
+        self._failed_request = None
+        self._hide_status()
 
     def _on_failed(self, message: str) -> None:
+        target = self._active_conversation_id or self._conversation_id
+        self._failed_request = (target, self._current_prompt)
         self._active_conversation_id = ""
         self._stream_text = ""
         self.stream_status.clear()
-        conv = self.kit.conversations.load(self._conversation_id) or {"messages": []}
-        self._render(conv.get("messages", []))
-        QMessageBox.warning(self, "AI request failed", message)
+        conv = self.kit.conversations.load(target) or {"messages": []}
+        if target == self._conversation_id:
+            self._render(conv.get("messages", []))
+        self._show_status(
+            message or "The AI request failed.",
+            error=True,
+            actions=(("Retry", self._retry_failed_request),),
+            timeout_ms=0,
+        )
+
+    def _retry_failed_request(self) -> None:
+        if self._busy or not self._failed_request:
+            return
+        conversation_id, prompt = self._failed_request
+        if not prompt:
+            return
+        if conversation_id != self._conversation_id:
+            self._load_conversation(conversation_id)
+        self._failed_request = None
+        self._start_prompt(prompt, append_user=False)
 
     def _fallback_send_or_stop(self) -> None:
         if self._busy:

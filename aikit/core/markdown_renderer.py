@@ -4,6 +4,9 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QApplication
+
 
 class MarkdownRenderer:
     """Render markdown with enhanced features: syntax highlighting, tables, math."""
@@ -218,58 +221,72 @@ class MarkdownRenderer:
         
         return text
     
-    def get_css(self) -> str:
+    def get_css(self, palette: QPalette | None = None) -> str:
         """Get CSS for the rendered markdown."""
-        css = """
+        palette = palette or QApplication.palette()
+        colors = {
+            "base": palette.color(QPalette.ColorRole.Base).name(),
+            "alternate": palette.color(QPalette.ColorRole.AlternateBase).name(),
+            "border": palette.color(QPalette.ColorRole.Mid).name(),
+            "text": palette.color(QPalette.ColorRole.Text).name(),
+            "muted": palette.color(QPalette.ColorRole.PlaceholderText).name(),
+            "accent": palette.color(QPalette.ColorRole.Highlight).name(),
+            "accent_text": palette.color(QPalette.ColorRole.HighlightedText).name(),
+        }
+        css = f"""
         <style>
-        .highlight { background: #282c34; padding: 16px; border-radius: 8px; overflow-x: auto; position: relative; }
-        .highlight pre { margin: 0; }
-        .highlight code { font-family: 'Fira Code', 'Consolas', monospace; font-size: 14px; }
-        .inline-code { background: rgba(127, 127, 127, 0.2); padding: 2px 6px; border-radius: 4px; font-family: monospace; }
-        table { border-collapse: collapse; width: 100%; margin: 16px 0; }
-        th, td { border: 1px solid #444; padding: 8px 12px; text-align: left; }
-        th { background: #333; font-weight: 600; }
-        tr:nth-child(even) { background: rgba(127, 127, 127, 0.1); }
-        .math-block { background: rgba(127, 127, 127, 0.1); padding: 16px; border-radius: 8px; margin: 16px 0; text-align: center; }
-        .math-inline { font-style: italic; }
-        .copy-button {
+        .highlight {{ background: {colors["alternate"]}; padding: 16px; border-radius: 8px; overflow-x: auto; position: relative; }}
+        .highlight pre {{ margin: 0; }}
+        .highlight code {{ font-family: 'Fira Code', 'Consolas', monospace; font-size: 14px; }}
+        .inline-code {{ background: {colors["alternate"]}; padding: 2px 6px; border-radius: 4px; font-family: monospace; }}
+        table {{ border-collapse: collapse; width: 100%; margin: 16px 0; }}
+        th, td {{ border: 1px solid {colors["border"]}; padding: 8px 12px; text-align: left; }}
+        th {{ background: {colors["alternate"]}; font-weight: 600; }}
+        tr:nth-child(even) {{ background: {colors["base"]}; }}
+        .math-block {{ background: {colors["alternate"]}; padding: 16px; border-radius: 8px; margin: 16px 0; text-align: center; }}
+        .math-inline {{ font-style: italic; }}
+        .copy-button {{
             position: absolute;
             top: 8px;
             right: 8px;
-            background: rgba(255, 255, 255, 0.1);
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            color: #fff;
+            background: {colors["base"]};
+            border: 1px solid {colors["border"]};
+            color: {colors["text"]};
             padding: 4px 8px;
             border-radius: 4px;
             cursor: pointer;
             font-size: 12px;
             opacity: 0;
             transition: opacity 0.2s;
-        }
-        .copy-button:hover { background: rgba(255, 255, 255, 0.2); }
-        .highlight:hover .copy-button { opacity: 1; }
+        }}
+        .copy-button:hover {{ background: {colors["alternate"]}; }}
+        .highlight:hover .copy-button {{ opacity: 1; }}
+        a {{ color: {colors["accent"]}; }}
+        .copy-button:focus {{ outline: 1px solid {colors["accent"]}; }}
         </style>
         <script>
-        function copyCode(button) {
+        function copyCode(button) {{
             var codeBlock = button.parentElement.querySelector('code');
             var text = codeBlock.innerText;
-            navigator.clipboard.writeText(text).then(function() {
+            navigator.clipboard.writeText(text).then(function() {{
                 button.textContent = 'Copied!';
-                setTimeout(function() {
+                setTimeout(function() {{
                     button.textContent = 'Copy';
-                }, 2000);
-            }).catch(function(err) {
+                }}, 2000);
+            }}).catch(function(err) {{
                 button.textContent = 'Failed';
-                setTimeout(function() {
+                setTimeout(function() {{
                     button.textContent = 'Copy';
-                }, 2000);
-            });
-        }
+                }}, 2000);
+            }});
+        }}
         </script>
         """
         
         if self._pygments_available:
-            css += self.HtmlFormatter(style="monokai" if self.theme == "dark" else "default").get_style_defs()
+            css += self.HtmlFormatter(
+                style="monokai" if self.theme == "dark" else "default"
+            ).get_style_defs()
         
         return css
 
