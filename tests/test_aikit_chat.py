@@ -23,6 +23,7 @@ from components.squircle.select import ThemeManager
 from components.squircle.ui import SquircleButton
 from aikit.qt.chat_page import (
     _ConversationDelegate, _PREVIEW_ROLE, _UNREAD_ROLE, _relative_time,
+    _suggest_response_markdown_filename,
 )
 
 
@@ -136,19 +137,24 @@ class AIChatPageTests(unittest.TestCase):
         conv = self.kit.conversations.create("Markdown actions")
         self.kit.conversations.append(conv["id"], "user", "Prompt")
         assistant = self.kit.conversations.append(
-            conv["id"], "assistant", "**Markdown** response")
+            conv["id"], "assistant",
+            "# Markdown Response\n\n**Markdown** response")
         self.page._conversation_id = conv["id"]
 
         self.page._render(self.kit.conversations.load(conv["id"])["messages"])
         self.page._message_action_buttons[(assistant["id"], "copy-markdown")].click()
         self.assertEqual(
-            self.app.clipboard().text(), "**Markdown** response")
+            self.app.clipboard().text(),
+            "# Markdown Response\n\n**Markdown** response")
         self.assertEqual(self.page._status_label.text(),
                          "Copied response Markdown.")
 
         with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
-                   return_value=("", "")):
+                   return_value=("", "")) as save_dialog:
             self.page._message_action_buttons[(assistant["id"], "save-markdown")].click()
+        self.assertEqual(
+            pathlib.Path(save_dialog.call_args.args[2]).name,
+            "markdown-response.md")
         self.assertEqual(self.page._status_label.text(), "Save cancelled.")
 
         path = pathlib.Path(self.tmp.name) / "answer"
@@ -156,7 +162,7 @@ class AIChatPageTests(unittest.TestCase):
                    return_value=(str(path), "")):
             self.page._message_action_buttons[(assistant["id"], "save-markdown")].click()
         self.assertEqual(path.with_suffix(".md").read_text(encoding="utf-8"),
-                         "**Markdown** response")
+                         "# Markdown Response\n\n**Markdown** response")
         self.assertIn("Response saved to", self.page._status_label.text())
         with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
                    return_value=(str(path), "")), \
@@ -164,6 +170,29 @@ class AIChatPageTests(unittest.TestCase):
             self.page._message_action_buttons[(assistant["id"], "save-markdown")].click()
         self.assertIn("Could not save response: disk full",
                       self.page._status_label.text())
+
+    def test_response_filename_uses_heading_or_first_sentence_and_avoids_collision(self):
+        response = (
+            "```markdown\n# Ignore code heading\n```\n"
+            "A preface before the heading.\n"
+            "# Café / Project: *Plan*?\n\nDetails.")
+        self.assertEqual(
+            _suggest_response_markdown_filename(response),
+            "café-project-plan.md")
+        self.assertEqual(
+            _suggest_response_markdown_filename(
+                "The **first answer**: starts here. Ignore the rest."),
+            "the-first-answer-starts-here.md")
+        self.assertLessEqual(
+            len(pathlib.Path(_suggest_response_markdown_filename(
+                "# " + "Long " * 30)).stem), 64)
+        with tempfile.TemporaryDirectory() as directory:
+            existing = pathlib.Path(directory) / "the-first-answer-starts-here.md"
+            existing.touch()
+            self.assertEqual(
+                _suggest_response_markdown_filename(
+                    "The first answer starts here.", pathlib.Path(directory)),
+                "the-first-answer-starts-here-2.md")
 
     def test_regenerate_truncates_target_turn_and_sets_busy_state(self):
         conv = self.kit.conversations.create("Regenerate")

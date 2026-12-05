@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from html import escape
+from pathlib import Path
+import re
 import time
+import unicodedata
 from urllib.parse import quote
 
 from PySide6.QtCore import (
@@ -122,6 +125,65 @@ def _relative_time(timestamp: float, now: float | None = None) -> str:
         return datetime.fromtimestamp(float(timestamp)).strftime("%b %d")
     except (OverflowError, OSError, ValueError):
         return "—"
+
+
+def _suggest_response_markdown_filename(
+        markdown: str, directory: Path | None = None) -> str:
+    """Create a short, collision-aware Markdown filename from response text."""
+    heading = ""
+    in_fence = False
+    fence_char = ""
+    fence_length = 0
+    for line in str(markdown).splitlines():
+        fence = re.match(r"^\s{0,3}(`{3,}|~{3,})", line)
+        if fence:
+            marker = fence.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_length = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_length:
+                in_fence = False
+            continue
+        if in_fence:
+            continue
+        match = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        if match and match.group(1).strip("# "):
+            heading = match.group(1).strip()
+            break
+
+    source = heading or str(markdown)
+    source = re.sub(r"(?s)(```.*?(?:```|$)|~~~.*?(?:~~~|$))", " ", source)
+    source = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", source)
+    source = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", source)
+    source = re.sub(r"<[^>]*>", " ", source)
+    source = re.sub(r"(?m)^\s{0,3}#{1,6}\s*", "", source)
+    source = re.sub(r"(?m)^\s*[-*+]\s+", "", source)
+    source = re.sub(r"(?m)^\s*>\s?", "", source)
+    source = re.sub(r"[*_~`]+", "", source)
+    source = re.sub(r"\s+", " ", source).strip()
+    if not heading and source:
+        source = re.split(r"(?<=[.!?])\s+", source, maxsplit=1)[0]
+
+    stem = unicodedata.normalize("NFKC", source).casefold()
+    stem = re.sub(r"[_\s]+", "-", stem)
+    stem = re.sub(r"[^\w-]+", "-", stem)
+    stem = re.sub(r"-{2,}", "-", stem).strip("-")[:64].rstrip("-")
+    if not stem:
+        stem = "response"
+    if stem.upper() in {"CON", "PRN", "AUX", "NUL",
+                        *(f"COM{n}" for n in range(1, 10)),
+                        *(f"LPT{n}" for n in range(1, 10))}:
+        stem = f"response-{stem}"
+
+    directory = Path.cwd() if directory is None else Path(directory)
+    filename = f"{stem}.md"
+    suffix = 2
+    while (directory / filename).exists():
+        marker = f"-{suffix}"
+        filename = f"{stem[:64 - len(marker)].rstrip('-')}{marker}.md"
+        suffix += 1
+    return filename
 
 
 class _ConversationDelegate(QStyledItemDelegate):
@@ -843,8 +905,12 @@ class AIChatPage(QWidget):
         if message is None:
             self._show_status("This response is no longer available.", error=True)
             return
+        response_markdown = str(message.get("text", ""))
+        suggested_name = _suggest_response_markdown_filename(
+            response_markdown, Path.cwd())
+        suggested_path = str(Path.cwd() / suggested_name)
         path, _ = QFileDialog.getSaveFileName(
-            self, "Save response as Markdown", "response.md",
+            self, "Save response as Markdown", suggested_path,
             "Markdown files (*.md)")
         if not path:
             self._show_status("Save cancelled.")
@@ -853,7 +919,7 @@ class AIChatPage(QWidget):
             path += ".md"
         try:
             with open(path, "w", encoding="utf-8") as file:
-                file.write(str(message.get("text", "")))
+                file.write(response_markdown)
         except OSError as exc:
             self._show_status(f"Could not save response: {exc}", error=True,
                               timeout_ms=0)
