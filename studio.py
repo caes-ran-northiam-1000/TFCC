@@ -1041,13 +1041,21 @@ class _ChannelWorker(QThread):
                 fname = ""
             words = len((doc.text or "").split())
             self.item_stage.emit(item, "cleaned — writing file")
-            saved_details[item] = (
+            detail = (
                 f"{doc.title or doc.id}  ·  {fname}  ·  "
                 f"{len(doc.blocks)} blocks, {words} words{elapsed}")
+            saved_details[item] = detail
+            fetch_input = str(doc.extra.get("tfcc_fetch_input") or "")
+            if fetch_input:
+                saved_details[fetch_input] = detail
             return doc.id, True
 
         def on_saved(item: str, _doc: Document) -> None:
-            self.item_saved.emit(item, saved_details[item])
+            detail = (saved_details.get(item)
+                      or saved_details.get(str(_doc.extra.get("tfcc_fetch_input") or ""))
+                      or saved_details.get(self._current_item_for(_doc), "")
+                      or f"{_doc.title or _doc.id}")
+            self.item_saved.emit(item, detail)
 
         def fetch(item: str) -> Document:
             n = fetch_calls[item] = fetch_calls.get(item, 0) + 1
@@ -1063,6 +1071,7 @@ class _ChannelWorker(QThread):
             except Exception as exc:  # noqa: BLE001
                 self.item_failed.emit(item, f"{type(exc).__name__}: {exc}")
                 raise
+            doc.extra["tfcc_fetch_input"] = item
             metadata = metadata_by_url.get(item, {})
             if metadata.get("channel"):
                 doc.extra["channel"] = metadata["channel"]
