@@ -1,4 +1,8 @@
-"""Reusable translucent, theme-aware Qt scrollbars for TFCC."""
+"""Reusable translucent, theme-aware Qt scrollbars for TFCC.
+
+Opt in on a specific scroll area with
+``install_translucent_scrollbars(scroll_area)``.
+"""
 
 from __future__ import annotations
 
@@ -95,7 +99,7 @@ class RamaTranslucentScrollBar(QScrollBar):
                   else groove.width())
         handle_length = min(length, max(28, int(length * page / total)))
         available = max(0, length - handle_length)
-        ratio = (self.value() - minimum) / (maximum - minimum)
+        ratio = (self.sliderPosition() - minimum) / (maximum - minimum)
         position = int(available * ratio)
         if self.orientation() == Qt.Orientation.Vertical:
             return QRect(1, position, self.width() - 2, handle_length)
