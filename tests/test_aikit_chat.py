@@ -20,6 +20,7 @@ from RamaVRIECanvas import RamaVRIECanvas
 from RamaVRIECanvas.html import TEMPLATE
 from aikit import AIKit
 from components.squircle.select import ThemeManager
+from components.squircle.ui import SquircleButton
 from aikit.qt.chat_page import (
     _ConversationDelegate, _PREVIEW_ROLE, _UNREAD_ROLE, _relative_time,
 )
@@ -94,36 +95,38 @@ class AIChatPageTests(unittest.TestCase):
         assistant = self.kit.conversations.append(
             conv["id"], "assistant", "First answer")
         self.kit.conversations.append(conv["id"], "user", "Second prompt")
-        self.kit.conversations.append(conv["id"], "assistant", "Second answer")
+        second_assistant = self.kit.conversations.append(
+            conv["id"], "assistant", "Second answer")
         self.page._conversation_id = conv["id"]
         messages = self.kit.conversations.load(conv["id"])["messages"]
 
         markdown = self.page._transcript_markdown(messages)
-        self.assertIn(
-            f"tfcc-chat-action://copy-prompt/{user['id']}", markdown)
-        self.assertIn(
-            f"tfcc-chat-action://edit-prompt/{user['id']}", markdown)
-        self.assertIn(
-            f"tfcc-chat-action://copy-markdown/{assistant['id']}", markdown)
-        self.assertIn(
-            f"tfcc-chat-action://save-markdown/{assistant['id']}", markdown)
-        self.assertIn(
-            f"tfcc-chat-action://regenerate-message/{assistant['id']}", markdown)
-        self.assertIn(
-            f"tfcc-chat-action://read-aloud/{assistant['id']}", markdown)
+        self.assertNotIn("tfcc-chat-action://", markdown)
         self.assertNotIn("copy-response", markdown)
-        self.assertNotIn("tfcc-chat-action://retry/", markdown)
+        self.page._render(messages)
         html = self.page._markdown(messages)
-        self.assertIn('class="message-actions"', html)
-        action_card = self.page._message_actions_html(assistant)
-        for label in ("Copy markdown", "Save .md", "Regenerate", "Read Aloud"):
-            self.assertIn(label, action_card)
+        self.assertNotIn("Copy markdown", html)
+        self.assertNotIn("Save .md", html)
+        self.assertNotIn("Regenerate", html)
+        self.assertNotIn("Read Aloud", html)
+        self.assertNotIn("tfcc-chat-action://", html)
+        self.assertTrue(self.page.transcript._native_action_footers)
+        for assistant_message in (assistant, second_assistant):
+            for action in ("copy-markdown", "save-markdown",
+                           "regenerate-message", "read-aloud"):
+                self.assertIsInstance(
+                    self.page._message_action_buttons[
+                        (assistant_message["id"], action)],
+                    SquircleButton)
+        self.assertEqual(self.page._message_action_buttons[
+            (assistant["id"], "read-aloud")].text(), "Read Aloud")
         self.assertNotIn("AI provider settings", html)
 
-        self.page._copy_message(user["id"], "user")
+        self.page._message_action_buttons[(user["id"], "copy-prompt")].click()
         self.assertEqual(self.app.clipboard().text(), "First prompt")
         with patch.object(self.page, "_start_prompt") as start_prompt:
-            self.page._regenerate_message(assistant["id"])
+            self.page._message_action_buttons[
+                (assistant["id"], "regenerate-message")].click()
         start_prompt.assert_called_once_with("First prompt", append_user=False)
         remaining = self.kit.conversations.load(conv["id"])["messages"]
         self.assertEqual([(m["role"], m["text"]) for m in remaining],
@@ -136,7 +139,8 @@ class AIChatPageTests(unittest.TestCase):
             conv["id"], "assistant", "**Markdown** response")
         self.page._conversation_id = conv["id"]
 
-        self.page._handle_message_action("copy-markdown", assistant["id"])
+        self.page._render(self.kit.conversations.load(conv["id"])["messages"])
+        self.page._message_action_buttons[(assistant["id"], "copy-markdown")].click()
         self.assertEqual(
             self.app.clipboard().text(), "**Markdown** response")
         self.assertEqual(self.page._status_label.text(),
@@ -144,20 +148,20 @@ class AIChatPageTests(unittest.TestCase):
 
         with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
                    return_value=("", "")):
-            self.page._handle_message_action("save-markdown", assistant["id"])
+            self.page._message_action_buttons[(assistant["id"], "save-markdown")].click()
         self.assertEqual(self.page._status_label.text(), "Save cancelled.")
 
         path = pathlib.Path(self.tmp.name) / "answer"
         with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
                    return_value=(str(path), "")):
-            self.page._handle_message_action("save-markdown", assistant["id"])
+            self.page._message_action_buttons[(assistant["id"], "save-markdown")].click()
         self.assertEqual(path.with_suffix(".md").read_text(encoding="utf-8"),
                          "**Markdown** response")
         self.assertIn("Response saved to", self.page._status_label.text())
         with patch("aikit.qt.chat_page.QFileDialog.getSaveFileName",
                    return_value=(str(path), "")), \
                 patch("builtins.open", side_effect=OSError("disk full")):
-            self.page._handle_message_action("save-markdown", assistant["id"])
+            self.page._message_action_buttons[(assistant["id"], "save-markdown")].click()
         self.assertIn("Could not save response: disk full",
                       self.page._status_label.text())
 
@@ -169,6 +173,7 @@ class AIChatPageTests(unittest.TestCase):
         assistant = self.kit.conversations.append(
             conv["id"], "assistant", "Answer 2")
         self.page._conversation_id = conv["id"]
+        self.page._render(self.kit.conversations.load(conv["id"])["messages"])
 
         def start_prompt(prompt, *, append_user):
             self.assertEqual(prompt, "Prompt 2")
@@ -176,16 +181,19 @@ class AIChatPageTests(unittest.TestCase):
             self.page._on_busy(True)
 
         with patch.object(self.page, "_start_prompt", side_effect=start_prompt) as start:
-            self.page._handle_message_action(
-                "regenerate-message", assistant["id"])
+            button = self.page._message_action_buttons[
+                (assistant["id"], "regenerate-message")]
+            button.click()
         start.assert_called_once()
         messages = self.kit.conversations.load(conv["id"])["messages"]
         self.assertEqual([(m["role"], m["text"]) for m in messages],
                          [("user", "Prompt 1"), ("assistant", "Answer 1"),
                           ("user", "Prompt 2")])
         self.assertTrue(self.page._busy)
+        self.assertFalse(button.isEnabled())
         self.page._on_busy(False)
         self.assertFalse(self.page._busy)
+        self.assertTrue(button.isEnabled())
 
     def test_read_aloud_uses_native_speech_helpers_and_stop_action(self):
         conv = self.kit.conversations.create("Read aloud")
@@ -194,19 +202,24 @@ class AIChatPageTests(unittest.TestCase):
         self.page._conversation_id = conv["id"]
         received = []
         with patch("rama_shell_v5.context_panel.is_speaking",
-                   return_value=False), \
+                   side_effect=(False, False, True, False)), \
                 patch("rama_shell_v5.context_panel.speak",
                       side_effect=lambda text: received.append(text)):
-            self.page._handle_message_action("read-aloud", assistant["id"])
-        self.assertEqual(received, ["A spoken answer."])
-        self.assertEqual(self.page._status_label.text(), "Reading response aloud.")
-
-        with patch("rama_shell_v5.context_panel.is_speaking", return_value=True), \
-                patch("rama_shell_v5.context_panel.stop_speaking") as stop:
-            self.assertIn("Stop", self.page._message_actions_html(assistant))
-            self.page._handle_message_action("stop-speaking", assistant["id"])
-        stop.assert_called_once()
-        self.assertEqual(self.page._status_label.text(), "Speech stopped.")
+            self.page._render([assistant])
+            self.page._message_action_buttons[
+                (assistant["id"], "read-aloud")].click()
+            self.assertEqual(received, ["A spoken answer."])
+            self.assertEqual(self.page._status_label.text(),
+                             "Reading response aloud.")
+            stop_button = self.page._message_action_buttons[
+                (assistant["id"], "stop-speaking")]
+            self.assertEqual(stop_button.text(), "Stop")
+            with patch("rama_shell_v5.context_panel.stop_speaking") as stop:
+                stop_button.click()
+                stop.assert_called_once()
+            self.assertEqual(self.page._status_label.text(), "Speech stopped.")
+            self.assertIn((assistant["id"], "read-aloud"),
+                          self.page._message_action_buttons)
 
     def test_edit_prompt_action_truncates_after_selected_user_message(self):
         conv = self.kit.conversations.create("Edit action")
@@ -256,15 +269,15 @@ class AIChatPageTests(unittest.TestCase):
         self.assertIsNone(self.kit.conversations.load(conv["id"]))
         self.assertIn("deleted", self.page._status_label.text().lower())
 
-    def test_request_error_has_inline_retry_action(self):
+    def test_request_error_has_inline_try_again_action(self):
         self.page._current_prompt = "Try again"
         self.page._on_failed("Provider unavailable")
         self.assertTrue(self.page._status_bar.isVisible())
         self.assertIn("Provider unavailable", self.page._status_label.text())
-        retry = next(button for button in self.page._status_bar.findChildren(
-            type(self.page._side_toggle)) if button.text() == "Retry")
+        try_again = next(button for button in self.page._status_bar.findChildren(
+            type(self.page._side_toggle)) if button.text() == "Try again")
         with patch.object(self.page, "_start_prompt") as start_prompt:
-            retry.click()
+            try_again.click()
         start_prompt.assert_called_once_with("Try again", append_user=False)
 
     def test_reasoning_is_collapsible_and_tools_are_compact(self):

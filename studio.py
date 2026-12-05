@@ -4659,22 +4659,23 @@ class StudioWindow(_Shell):
                 chat = self._aikit().chat_page(wrap)
                 self._ai_chat_page = chat
                 lay.addWidget(chat, 1)
-                # full VRIE engine as the chat canvas
-                canvas = RamaVRIECanvas(wrap)
-                old = getattr(chat, "transcript", None)
-                if old is not None:
-                    host = old.parentWidget()
-                    host_lay = host.layout() if host is not None else None
-                    idx = host_lay.indexOf(old) if host_lay is not None else -1
-                    if idx >= 0:
-                        host_lay.takeAt(idx)
-                        old.setParent(None)
-                        old.deleteLater()
-                        host_lay.insertWidget(idx, canvas)
-                    else:
-                        chat.layout().addWidget(canvas, 1)
-                    chat.transcript = canvas
-                    chat._load_conversation(chat._conversation_id)
+                if not getattr(chat.transcript, "_native_action_footers", False):
+                    # Preserve the rich canvas for older transcript implementations.
+                    canvas = RamaVRIECanvas(wrap)
+                    old = getattr(chat, "transcript", None)
+                    if old is not None:
+                        host = old.parentWidget()
+                        host_lay = host.layout() if host is not None else None
+                        idx = host_lay.indexOf(old) if host_lay is not None else -1
+                        if idx >= 0:
+                            host_lay.takeAt(idx)
+                            old.setParent(None)
+                            old.deleteLater()
+                            host_lay.insertWidget(idx, canvas)
+                        else:
+                            chat.layout().addWidget(canvas, 1)
+                        chat.transcript = canvas
+                        chat._load_conversation(chat._conversation_id)
             except Exception as exc:  # noqa: BLE001
                 lay.addWidget(QLabel(f"Assistant unavailable: {exc}"))
             return wrap
