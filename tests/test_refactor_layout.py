@@ -41,10 +41,20 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
         from RamaVRIECanvas import RamaVRIECanvas as Canvas
         from manas_editor import NotesWorkspace
         from RamaVRIECanvas import RichPage, RichWorkspace as UnifiedWorkspace
+        from RamaVRIECanvas.rich_workspace import RichPage as LegacyRichPage
+        from RamaVRIECanvas.rich_workspace import RichWorkspace as LegacyWorkspace
 
         self.assertTrue(all((NotesWorkspace, Canvas, UnifiedWorkspace)))
+        self.assertIs(LegacyRichPage, RichPage)
+        self.assertIs(LegacyWorkspace, UnifiedWorkspace)
         self.assertTrue(issubclass(RichPage, object))
         self.assertTrue((ROOT / "transcript_cleaner.py").is_file())
+
+    def test_rich_workspace_implementation_is_split_by_responsibility(self):
+        package = ROOT / "RamaVRIECanvas"
+        for module in ("bridge", "context_menu", "demo", "html", "page", "shell", "stream", "workspace"):
+            with self.subTest(module=module):
+                self.assertTrue((package / f"{module}.py").is_file())
 
 
 if __name__ == "__main__":
