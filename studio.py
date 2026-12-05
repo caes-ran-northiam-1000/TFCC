@@ -3490,10 +3490,29 @@ class _ChannelPage(QWidget):
         super().__init__()
         self.shell = shell
         self._worker: _ChannelWorker | None = None
-        layout = QVBoxLayout(self)
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setStyleSheet(
+            "QScrollArea { border: none; background: transparent; }")
+        scroll.viewport().setStyleSheet("background: transparent")
+
+        content = QWidget()
+        content.setSizePolicy(
+            content.sizePolicy().horizontalPolicy(),
+            content.sizePolicy().verticalPolicy())
+        layout = QVBoxLayout(content)
         m = shell.ui.s(14)
         layout.setContentsMargins(m, m, m, m)
         layout.setSpacing(shell.ui.s(8))
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
 
         row = QHBoxLayout()
         row.setSpacing(shell.ui.s(8))
@@ -3689,7 +3708,7 @@ class _ChannelPage(QWidget):
         dashboard_layout.addWidget(self.dashboard, 1)
         self.results = QPlainTextEdit()
         self.results.setReadOnly(True)
-        self.results.setMaximumHeight(shell.ui.s(96))
+        self.results.setMinimumHeight(shell.ui.s(120))
         self.results.setPlaceholderText("Run details and export messages…")
         dashboard_layout.addWidget(self.results)
         self.run_tabs.addTab(dashboard_page, "Video queue and run dashboard")

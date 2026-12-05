@@ -15,7 +15,7 @@ _HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent))
 sys.path.insert(0, str(_HERE))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QScrollArea  # noqa: E402
 
 import _path  # noqa: E402,F401
 import studio  # noqa: E402
@@ -56,6 +56,10 @@ class StudioShell(unittest.TestCase):
         self.assertIsNotNone(channel_page)
         self.assertEqual(channel_page.dashboard.columnCount(), 7)
         self.assertIsNotNone(channel_page.retry_failed_btn)
+        channel_scroll = channel_page.findChild(QScrollArea)
+        self.assertIsNotNone(channel_scroll)
+        self.assertTrue(channel_scroll.widgetResizable())
+        self.assertGreaterEqual(channel_page.results.minimumHeight(), 120)
 
     def test_channel_queue_selection_and_saved_preset(self):
         from tfcc.model import Document
