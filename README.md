@@ -27,35 +27,35 @@ configuration.
 
 ## Desktop workspaces
 
-Studio is assembled by `studio.py` on the vendored `rama_shell_v5` UI shell. Its
+Studio starts at `studio.py` and is assembled from modules in `studio/` on the
+vendored `rama_shell_v5` UI shell. Its
 workspace packages live under `workspaces/`, with a dedicated folder for each
-tab: Home, Library, Document, Batch, Viewer, Editor, AI, AI Settings, Channels,
-Sources, Research, Transcript, Citations, Corpus, Automation, Fonts, and
-Settings. The editor, AI canvas, and rich viewer implementations are in their
-respective workspace packages; Studio owns page registration and the shared
+tab: Home, Library, Viewer, AI, AI Settings, Channels, Transcript, Citations,
+Corpus, Automation, Fonts, and Settings. The AI canvas and rich viewer
+implementations are in their respective workspace packages; Studio owns page registration and the shared
 cross-tab workflows.
 
 Reusable UI implementations are grouped in `components/shared/` and
 `components/squircle/`. The older root-level component and workspace module
 names remain as compatibility imports. `aikit/` contains the AI agent and Qt
-chat/settings UI; `manas_notes/` contains the notes data layer.
+chat/settings UI.
 
 | Path | Responsibility |
 |---|---|
 | `tfcc/` | CLI, document model, sources, cleaning pipeline, library, citations, exports, and automation |
 | `tfcc/session.py` | Qt-free operations shared by Studio and the engine |
+| `studio/` | Desktop startup, shared UI controls, workers, pages, and window orchestration |
 | `workspaces/<tab>/` | Workspace-owned implementations and the per-tab package boundaries |
 | `components/` | Shared Qt widgets and squircle controls |
 | `rama_shell_v5/` | Vendored desktop shell, settings, navigation, and design system |
 | `aikit/` | AI agent APIs and desktop chat/settings surfaces |
-| `manas_notes/` | Notes persistence and domain logic |
 | `tests/`, `golden/` | Unit, GUI smoke, integration, and fixture coverage |
 | `_archive/legacy/` | Superseded 1.x Transcript Cleaner; see the compatibility note below |
 
 `studio.py` remains the desktop launch path. `python -m tfcc` and `tfcc_core.py`
-remain the CLI and legacy core API entry points. The existing JSON conversation
-and notes formats, TFCC library schema, provider integrations, and user data
-locations were not changed by the layout refactor.
+remain the CLI and legacy core API entry points. The TFCC library schema,
+provider integrations, and user data locations were not changed by the layout
+refactor.
 
 The **All Channels** workspace resolves channel handles, channel/playlist URLs,
 RSS feeds, pasted URL/ID lists, and local folders into a selectable video queue.
@@ -94,15 +94,13 @@ The refactor moved implementations without changing their public launch paths:
 - `RamaVRIECanvas/` is the unified canvas library. It contains
   `RamaVRIECanvas`, `RichPage`, `RichWorkspace`, `ShellSession`, and
   `StreamWorker`.
-- `manas_editor.py` remains a public compatibility shim.
 - Existing root-level component imports forward to `components/`.
 - `transcript_cleaner.py` forwards to `_archive/legacy/transcript_cleaner.py`.
   The legacy app still imports the unavailable `rama_shell_v4` package, so that
   old app entry point remains nonfunctional just as it was before the move.
 
 TFCC library documents and configuration remain under `~/.tfcc/`. Existing
-AIKit and notes data were left in place and their serialization formats were
-not altered.
+AIKit data and user configuration were left in place.
 
 ## Tests and desktop build
 
@@ -124,8 +122,8 @@ Build the single-folder desktop bundle with PyInstaller:
 python -m PyInstaller studio.spec
 ```
 
-The current spec includes the vendored shell, engine, AIKit, components,
-workspaces, and notes packages. A local PyInstaller build completed successfully
+The current spec includes the vendored shell, engine, AIKit, components, and
+workspace packages. A local PyInstaller build completed successfully
 after the layout update.
 
 ## Known issues observed during verification

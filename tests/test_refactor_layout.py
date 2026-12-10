@@ -14,8 +14,8 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
         from workspaces import WORKSPACE_PACKAGES
 
         expected = {
-            "home", "library", "document", "batch", "viewer", "editor", "ai",
-            "ai-settings", "channels", "sources", "research", "transcript",
+            "home", "library", "viewer", "ai",
+            "ai-settings", "channels", "transcript",
             "citations", "corpus", "automation", "fonts", "settings",
         }
         self.assertEqual(set(WORKSPACE_PACKAGES), expected)
@@ -23,6 +23,9 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
             package = ROOT / "workspaces" / name
             self.assertTrue(package.is_dir(), package)
             self.assertTrue((package / "__init__.py").is_file())
+        editor_folder = ROOT / "workspaces" / "editor"
+        self.assertTrue(editor_folder.is_dir())
+        self.assertEqual(list(editor_folder.iterdir()), [])
 
     def test_shared_components_are_importable_without_qt_page_modules(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -39,12 +42,11 @@ class RefactorLayoutSmokeTests(unittest.TestCase):
     def test_unified_canvas_import_is_available(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from RamaVRIECanvas import RamaVRIECanvas as Canvas
-        from manas_editor import NotesWorkspace
         from RamaVRIECanvas import RichPage, RichWorkspace as UnifiedWorkspace
         from RamaVRIECanvas.rich_workspace import RichPage as LegacyRichPage
         from RamaVRIECanvas.rich_workspace import RichWorkspace as LegacyWorkspace
 
-        self.assertTrue(all((NotesWorkspace, Canvas, UnifiedWorkspace)))
+        self.assertTrue(all((Canvas, UnifiedWorkspace)))
         self.assertIs(LegacyRichPage, RichPage)
         self.assertIs(LegacyWorkspace, UnifiedWorkspace)
         self.assertTrue(issubclass(RichPage, object))

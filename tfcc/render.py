@@ -7,6 +7,7 @@ import textwrap
 
 from .citations import format_citation
 from .model import Document, slugify
+from . import rama_schema
 
 TOC_MIN_WORDS = 1500
 TOC_MIN_HEADINGS = 2
@@ -35,22 +36,76 @@ def _yaml_value(value) -> str:
 
 
 def front_matter(doc: Document) -> str:
-    fields = [
-        ("title", doc.title or "Untitled"),
-        ("author", doc.authors[0] if doc.authors else ""),
-        ("source", doc.source_url or doc.source_name),
-        ("published", doc.published),
-        ("retrieved", doc.retrieved),
-        ("licence", doc.licence),
-        ("tags", doc.tags),
-        ("word_count", doc.word_count),
-        ("reading_time", f"{doc.reading_time} min"),
-    ]
+    """Generate YAML front matter with Rama schema fields at top level.
+
+    Rama schema fields (schema, schema_version, record_id, collection, kind, tags, etc.)
+    appear at the top level. All other TFCC fields go into extensions.
+    """
+    from datetime import datetime, timezone
+
+    extra = getattr(doc, "extra", None) or {}
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build extensions dict with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    if doc.authors:
+        extensions["author"] = doc.authors[0] if doc.authors else ""
+    if doc.source_url or doc.source_name:
+        extensions["source"] = doc.source_url or doc.source_name
+    if doc.published:
+        extensions["published"] = doc.published
+    if doc.retrieved:
+        extensions["retrieved"] = doc.retrieved
+    if doc.licence:
+        extensions["licence"] = doc.licence
+    if doc.tags:
+        extensions["tags"] = list(doc.tags)
+    extensions["word_count"] = doc.word_count
+    extensions["reading_time"] = f"{doc.reading_time} min"
+    if extra.get("preset"):
+        extensions["preset"] = extra.get("preset")
+    if extra.get("citation_style"):
+        extensions["citation_style"] = extra.get("citation_style")
+
+    # Add non-TFCC-internal extra fields to extensions
+    tfcc_internal_keys = {
+        "raw_text", "raw_envelope", "preset", "citation_style",
+        "video_id", "revision_id", "doi", "isbn", "episode_id",
+        "report_id", "source_id", "guests", "rama_schema"
+    }
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    # Build front matter with Rama schema at top level
     lines = ["---"]
-    for key, value in fields:
-        if value in ("", [], None):
-            continue
-        lines.append(f"{key}: {_yaml_value(value)}")
+
+    # Rama schema required fields at top level
+    lines.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    lines.append(f"schema_version: {_yaml_value('1.0')}")
+    lines.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    lines.append(f"parent_record_id: {_yaml_value('')}")
+    lines.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    lines.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    lines.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+
+    # Timestamps
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    lines.append(f"created_at: {_yaml_value(created_at)}")
+    lines.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    # Extensions block with all TFCC metadata
+    if extensions:
+        lines.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                lines.append(f"  {key}: {_yaml_value(value)}")
+
+    # Rama schema title and text at end
+    lines.append(f"title: {_yaml_value(doc.title or 'Untitled')}")
+    lines.append(f"text: {_yaml_value(doc.text or '')}")
+
     lines.append("---")
     return "\n".join(lines)
 
@@ -108,6 +163,21 @@ def render_text(doc: Document, *, width: int = 0, citation_style: str | None = "
     if doc.licence:
         header.append(f"Licence: {doc.licence}")
     header.append(f"Words: {doc.word_count}  Reading time: {doc.reading_time} min")
+
+    # Add Rama schema fields if present
+    extra = getattr(doc, "extra", None) or {}
+    rama_schema = extra.get("rama_schema")
+    if rama_schema:
+        header.append(f"Rama Schema: {rama_schema.get('schema', 'rama_universal_base_schema')}")
+        header.append(f"Rama Schema Version: {rama_schema.get('schema_version', '1.0')}")
+        header.append(f"Rama Record ID: {rama_schema.get('record_id', '')}")
+        if rama_schema.get("parent_record_id"):
+            header.append(f"Rama Parent Record ID: {rama_schema.get('parent_record_id')}")
+        header.append(f"Rama Collection: {rama_schema.get('collection', '')}")
+        header.append(f"Rama Kind: {rama_schema.get('kind', '')}")
+        if rama_schema.get("tags"):
+            header.append(f"Rama Tags: {', '.join(rama_schema.get('tags', []))}")
+
     out = ["\n".join(header), "=" * 60, ""]
 
     for b in doc.blocks:
@@ -129,21 +199,52 @@ def render_text(doc: Document, *, width: int = 0, citation_style: str | None = "
 def render_wikipedia(doc: Document) -> str:
     """Wikipedia/encyclopedia template: front matter + ## Content +
     ## References + ## Source attribution (matches the Noted export style)."""
-    fm = [
-        ("id", doc.id), ("title", doc.title or "Untitled"),
-        ("source", doc.source_name or doc.source_type),
-        ("source_url", doc.source_url), ("source_type", doc.source_type),
-        ("language", getattr(doc, "language", "") or ""),
-        ("retrieved_at", (doc.retrieved or "")[:10]),
-        ("revision_id", getattr(doc, "revision_id", None)),
-        ("license", doc.licence or ""),
-        ("topics", list(doc.tags or [])),
-    ]
+    from datetime import datetime, timezone
+
+    extra = getattr(doc, "extra", None) or {}
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = doc.id
+    extensions["source"] = doc.source_name or doc.source_type
+    extensions["source_url"] = doc.source_url
+    extensions["source_type"] = doc.source_type
+    extensions["language"] = getattr(doc, "language", "") or ""
+    extensions["retrieved_at"] = (doc.retrieved or "")[:10]
+    if getattr(doc, "revision_id", None):
+        extensions["revision_id"] = getattr(doc, "revision_id", None)
+    extensions["license"] = doc.licence or ""
+    extensions["topics"] = list(doc.tags or [])
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Untitled')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Untitled'}", "", "## Content", ""]
 
     in_refs = False
@@ -184,6 +285,8 @@ def render_youtube_auto2(doc: Document) -> str:
     """YouTube transcript template (youtube_auto_2): front matter +
     timestamped ## Transcript + ## References + ## Attribution & Notes."""
     import re as _re
+    from datetime import datetime, timezone
+
     vid = ""
     extra = getattr(doc, "extra", None) or {}
     vid = extra.get("video_id") or ""
@@ -197,22 +300,49 @@ def render_youtube_auto2(doc: Document) -> str:
     published = (doc.published or "")[:10]
     retrieved = (doc.retrieved or "")[:10]
 
-    fm = [
-        ("id", f"yt-{vid}" if vid else doc.id),
-        ("title", doc.title or "Video Title"),
-        ("source", "YouTube"), ("url", watch),
-        ("channel", channel), ("author", author),
-        ("published", published or "YYYY-MM-DD"),
-        ("retrieved", retrieved or "YYYY-MM-DD"),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("content_type", "video_transcript"),
-        ("license", "YouTube"),
-    ]
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"yt-{vid}" if vid else doc.id
+    extensions["source"] = "YouTube"
+    extensions["url"] = watch
+    extensions["channel"] = channel
+    extensions["author"] = author
+    extensions["published"] = published or "YYYY-MM-DD"
+    extensions["retrieved"] = retrieved or "YYYY-MM-DD"
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["content_type"] = "video_transcript"
+    extensions["license"] = "YouTube"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "video_id", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Video Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Video Title'}", ""]
     meta = []
     if channel:
@@ -248,25 +378,54 @@ def render_youtube_auto2(doc: Document) -> str:
 def render_paper(doc: Document) -> str:
     """Research-paper template: front matter + ## Abstract + numbered
     sections + ## References + ## Notes."""
+    from datetime import datetime, timezone
+
     extra = getattr(doc, "extra", None) or {}
     doi = extra.get("doi") or ""
     year = (doc.published or "")[:4]
     authors = list(doc.authors or [])
-    fm = [
-        ("id", f"paper-{doi}" if doi else doc.id),
-        ("title", doc.title or "Research Paper Title"),
-        ("authors", authors),
-        ("year", int(year) if year.isdigit() else (year or "")),
-        ("source", doc.source_name or ""),
-        ("doi", doi), ("url", doc.source_url or ""),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "research_paper"),
-    ]
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"paper-{doi}" if doi else doc.id
+    extensions["authors"] = authors
+    extensions["year"] = int(year) if year.isdigit() else (year or "")
+    extensions["source"] = doc.source_name or ""
+    extensions["doi"] = doi
+    extensions["url"] = doc.source_url or ""
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "research_paper"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "doi", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Research Paper Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Research Paper Title'}", ""]
 
     blocks = list(doc.blocks)
@@ -295,22 +454,51 @@ def render_paper(doc: Document) -> str:
 def render_web_auto100(doc: Document) -> str:
     """Web-article template (web_auto_100): front matter + ## Content +
     ## References + ## Notes."""
-    fm = [
-        ("id", f"web-{doc.id}"),
-        ("title", doc.title or "Article Title"),
-        ("source", doc.source_name or ""),
-        ("author", doc.authors[0] if doc.authors else ""),
-        ("url", doc.source_url or ""),
-        ("published", (doc.published or "")[:10]),
-        ("retrieved", (doc.retrieved or "")[:10]),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "web_article"),
-    ]
+    from datetime import datetime, timezone
+
+    extra = getattr(doc, "extra", None) or {}
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"web-{doc.id}"
+    extensions["source"] = doc.source_name or ""
+    extensions["author"] = doc.authors[0] if doc.authors else ""
+    extensions["url"] = doc.source_url or ""
+    extensions["published"] = (doc.published or "")[:10]
+    extensions["retrieved"] = (doc.retrieved or "")[:10]
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "web_article"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Article Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Article Title'}", ""]
     meta = []
     if doc.authors:
@@ -342,24 +530,52 @@ def render_web_auto100(doc: Document) -> str:
 def render_book_auto100(doc: Document) -> str:
     """Book template (book_auto_100): front matter + chapter sections +
     ## References + ## Notes."""
+    from datetime import datetime, timezone
+
     extra = getattr(doc, "extra", None) or {}
     isbn = extra.get("isbn") or ""
     year = (doc.published or "")[:4]
-    fm = [
-        ("id", f"book-{isbn}" if isbn else doc.id),
-        ("title", doc.title or "Book Title"),
-        ("author", doc.authors[0] if doc.authors else ""),
-        ("publisher", doc.source_name or ""),
-        ("year", int(year) if year.isdigit() else (year or "")),
-        ("isbn", isbn),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "book"),
-    ]
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"book-{isbn}" if isbn else doc.id
+    extensions["author"] = doc.authors[0] if doc.authors else ""
+    extensions["publisher"] = doc.source_name or ""
+    extensions["year"] = int(year) if year.isdigit() else (year or "")
+    extensions["isbn"] = isbn
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "book"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "isbn", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Book Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Book Title'}", ""]
     meta = []
     if doc.authors:
@@ -391,26 +607,54 @@ def render_book_auto100(doc: Document) -> str:
 def render_podcast_auto100(doc: Document) -> str:
     """Podcast-episode template (podcast_auto_100): front matter +
     timestamped ## Transcript + ## References + ## Notes."""
+    from datetime import datetime, timezone
+
     extra = getattr(doc, "extra", None) or {}
     ep_id = extra.get("episode_id") or extra.get("video_id") or doc.id
     url = doc.source_url or ""
     guests = list(extra.get("guests") or doc.tags or [])
-    fm = [
-        ("id", f"podcast-{ep_id}"),
-        ("title", doc.title or "Episode Title"),
-        ("podcast", doc.source_name or ""),
-        ("host", doc.authors[0] if doc.authors else ""),
-        ("guests", guests),
-        ("published", (doc.published or "")[:10] or "YYYY-MM-DD"),
-        ("url", url),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "podcast_transcript"),
-    ]
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"podcast-{ep_id}"
+    extensions["podcast"] = doc.source_name or ""
+    extensions["host"] = doc.authors[0] if doc.authors else ""
+    extensions["guests"] = guests
+    extensions["published"] = (doc.published or "")[:10] or "YYYY-MM-DD"
+    extensions["url"] = url
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "podcast_transcript"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "episode_id", "video_id", "guests", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Episode Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Episode Title'}", ""]
     meta = []
     if doc.source_name:
@@ -443,23 +687,51 @@ def render_report_auto100(doc: Document) -> str:
     """Institutional-report template (report_auto_100): front matter +
     ## Executive Summary + ## Main Content + ## Findings + ## References
     + ## Notes."""
+    from datetime import datetime, timezone
+
     extra = getattr(doc, "extra", None) or {}
     report_id = extra.get("report_id") or doc.id
-    fm = [
-        ("id", f"report-{report_id}"),
-        ("title", doc.title or "Report Title"),
-        ("institution", doc.source_name or ""),
-        ("authors", list(doc.authors or [])),
-        ("published", (doc.published or "")[:10] or "YYYY-MM-DD"),
-        ("url", doc.source_url or ""),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "institutional_report"),
-    ]
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"report-{report_id}"
+    extensions["institution"] = doc.source_name or ""
+    extensions["authors"] = list(doc.authors or [])
+    extensions["published"] = (doc.published or "")[:10] or "YYYY-MM-DD"
+    extensions["url"] = doc.source_url or ""
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "institutional_report"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "report_id", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Report Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Report Title'}", ""]
     meta = []
     if doc.source_name:
@@ -494,24 +766,52 @@ def render_report_auto100(doc: Document) -> str:
 def render_primary_auto100(doc: Document) -> str:
     """Primary-source template (primary_auto_100): front matter +
     ## Original Text + ## Editorial Notes + ## References + ## Notes."""
+    from datetime import datetime, timezone
+
     extra = getattr(doc, "extra", None) or {}
     src_id = extra.get("source_id") or doc.id
     archive = doc.source_name or ""
-    fm = [
-        ("id", f"primary-{src_id}"),
-        ("title", doc.title or "Original Document Title"),
-        ("author", doc.authors[0] if doc.authors else ""),
-        ("date_created", (doc.published or "")[:10] or "YYYY-MM-DD"),
-        ("archive", archive),
-        ("url", doc.source_url or ""),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "primary_source"),
-    ]
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = f"primary-{src_id}"
+    extensions["author"] = doc.authors[0] if doc.authors else ""
+    extensions["date_created"] = (doc.published or "")[:10] or "YYYY-MM-DD"
+    extensions["archive"] = archive
+    extensions["url"] = doc.source_url or ""
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "primary_source"
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "source_id", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Original Document Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Original Document Title'}", ""]
     meta = []
     if doc.authors:
@@ -543,24 +843,53 @@ def render_primary_auto100(doc: Document) -> str:
 def render_universal_auto100(doc: Document) -> str:
     """Universal document template (universal_auto_100): generic front
     matter + ## Content + ## References + ## Source Notes."""
-    fm = [
-        ("id", doc.id),
-        ("title", doc.title or "Document Title"),
-        ("source", doc.source_name or ""),
-        ("source_type", doc.source_type or ""),
-        ("author", doc.authors[0] if doc.authors else ""),
-        ("url", doc.source_url or ""),
-        ("published", (doc.published or "")[:10]),
-        ("retrieved", (doc.retrieved or "")[:10]),
-        ("language", getattr(doc, "language", "") or "en"),
-        ("type", "text"),
-        ("topics", list(doc.tags or [])),
-    ]
+    from datetime import datetime, timezone
+
+    extra = getattr(doc, "extra", None) or {}
+
+    # Build extensions with all TFCC metadata (except title - it's at top level)
+    extensions = {}
+    extensions["id"] = doc.id
+    extensions["source"] = doc.source_name or ""
+    extensions["source_type"] = doc.source_type or ""
+    extensions["author"] = doc.authors[0] if doc.authors else ""
+    extensions["url"] = doc.source_url or ""
+    extensions["published"] = (doc.published or "")[:10]
+    extensions["retrieved"] = (doc.retrieved or "")[:10]
+    extensions["language"] = getattr(doc, "language", "") or "en"
+    extensions["type"] = "text"
+    extensions["topics"] = list(doc.tags or [])
+
+    # Add non-TFCC-internal extra fields
+    tfcc_internal_keys = {"raw_text", "raw_envelope", "rama_schema"}
+    for key, value in extra.items():
+        if key not in tfcc_internal_keys and value not in ("", [], None):
+            extensions[key] = value
+
+    rama_schema = extra.get("rama_schema", {})
+
+    # Build front matter with Rama schema at top level
     out = ["---"]
-    for key, value in fm:
-        if value in ("", [], None):
-            continue
-        out.append(f"{key}: {_yaml_value(value)}")
+    out.append(f"schema: {_yaml_value('rama_universal_base_schema')}")
+    out.append(f"schema_version: {_yaml_value('1.0')}")
+    out.append(f"record_id: {_yaml_value(rama_schema.get('record_id', doc.id or ''))}")
+    out.append(f"parent_record_id: {_yaml_value('')}")
+    out.append(f"collection: {_yaml_value(rama_schema.get('collection', doc.source_type or ''))}")
+    out.append(f"kind: {_yaml_value(rama_schema.get('kind', doc.source_type or ''))}")
+    out.append(f"tags: {_yaml_value(list(doc.tags or []))}")
+    created_at = doc.retrieved or datetime.now(timezone.utc).isoformat()
+    updated_at = datetime.now(timezone.utc).isoformat()
+    out.append(f"created_at: {_yaml_value(created_at)}")
+    out.append(f"updated_at: {_yaml_value(updated_at)}")
+
+    if extensions:
+        out.append("extensions:")
+        for key, value in sorted(extensions.items()):
+            if value not in ("", [], None):
+                out.append(f"  {key}: {_yaml_value(value)}")
+
+    out.append(f"title: {_yaml_value(doc.title or 'Document Title')}")
+    out.append(f"text: {_yaml_value(doc.text or '')}")
     out += ["---", "", f"# {doc.title or 'Document Title'}", "", "## Content", ""]
     for b in doc.blocks:
         if b.kind == "heading":
@@ -576,3 +905,17 @@ def render_universal_auto100(doc: Document) -> str:
             "- Modifications:",
             f"- License: {doc.licence or ''}", ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+def render_rama_schema(doc: Document, **kwargs) -> str:
+    """Render a Document as Rama universal base schema JSON.
+
+    Args:
+        doc: The Document to render
+        **kwargs: Additional arguments passed to document_to_rama_schema
+                  (collection, kind, parent_record_id, extensions)
+
+    Returns:
+        JSON string conforming to the Rama universal base schema
+    """
+    return rama_schema.rama_schema_to_json(doc, **kwargs)

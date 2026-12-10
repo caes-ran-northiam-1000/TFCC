@@ -15,6 +15,7 @@ class MarkdownRenderer:
         self.theme = theme
         self._pygments_available = False
         self._markdown_it_available = False
+        self._markdown_available = False
         self._katex_available = False
         
         # Try to import optional dependencies

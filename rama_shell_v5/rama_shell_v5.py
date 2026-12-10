@@ -1281,6 +1281,11 @@ class Shell(QWidget):
         src.returnPressed.connect(self._demo_fetch)
         self._demo_src = src
         row.addWidget(src, 1)
+        paste_btn = QPushButton("Paste")
+        paste_btn.setToolTip("Paste text from the clipboard into the address field")
+        paste_btn.clicked.connect(self._demo_paste)
+        self._demo_paste_btn = paste_btn
+        row.addWidget(paste_btn)
         fetch_btn = QPushButton("Fetch")
         fetch_btn.clicked.connect(self._demo_fetch)
         row.addWidget(fetch_btn)
@@ -1302,6 +1307,10 @@ class Shell(QWidget):
         self._demo_style = style
         row.addWidget(style)
         lay.addLayout(row)
+        self._demo_status_label = QLabel("")
+        self._demo_status_label.setObjectName("fieldHint")
+        self._demo_status_label.setWordWrap(True)
+        lay.addWidget(self._demo_status_label)
 
         # action row — mirrors TFCC Home: Markdown toggle + all actions
         acts = QHBoxLayout()
@@ -1358,10 +1367,28 @@ class Shell(QWidget):
 
     # -- Home demo actions (real tfcc core) ------------------------------------
     def _demo_status(self, msg: str) -> None:
+        status_label = getattr(self, "_demo_status_label", None)
+        if status_label is not None:
+            status_label.setText(msg)
         try:
             self.set_status(msg, 4000)
         except Exception:  # noqa: BLE001
             pass
+
+    def _demo_paste(self) -> None:
+        clipboard = QApplication.clipboard()
+        mime_data = clipboard.mimeData()
+        if mime_data is None or not mime_data.hasText():
+            self._demo_status("Clipboard is empty or does not contain text.")
+            return
+        text = clipboard.text().strip()
+        if not text:
+            self._demo_status("Clipboard contains no text.")
+            return
+        self._demo_src.setText(text)
+        self._demo_src.setFocus()
+        self._demo_src.setCursorPosition(len(text))
+        self._demo_status("Pasted text from clipboard.")
 
     def _demo_fetch(self) -> None:
         src = self._demo_src.text().strip()
@@ -1836,10 +1863,6 @@ if __name__ == "__main__":
         for label, sub in (
             ("Editor", "Fetch, clean & cite"),
             ("Library", "Search & browse"),
-            ("Document", "Preview, diff & export"),
-            ("Batch", "Bulk fetch & clean"),
-            ("Sources", "Manage sources"),
-            ("Research Desk", "Notes & synthesis"),
             ("Transcript Studio", "Speakers & chapters"),
             ("Citation Manager", "Bibliography & styles"),
             ("Corpus Lab", "Themes & gaps"),

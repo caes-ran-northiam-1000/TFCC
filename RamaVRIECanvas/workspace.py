@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu,
                                QMessageBox, QPlainTextEdit, QPushButton, QTabWidget, QToolButton, QVBoxLayout, QWidget)
@@ -88,6 +88,8 @@ class RichWorkspace(QWidget):
         self._shells: dict[RichPage, ShellSession] = {}
         self._atts: list[dict] = []
         self._zoom = 1.0
+        self._reveal_cfg: dict = {}          # streaming-reveal settings applied to every page (present and future)
+        self._virt = True
         self.commands: dict[str, tuple[Callable, str]] = {}
 
         # toolbar
@@ -157,7 +159,9 @@ class RichWorkspace(QWidget):
         lay.addLayout(row)
         lay.addWidget(self.status)
 
-        for seq, fn in (("Ctrl+T", lambda: self.new_page()), ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
+        for seq, fn in (("F3", lambda: self.current_page().find(self.search.text())),
+                        ("Shift+F3", lambda: self.current_page().find(self.search.text(), backwards=True)),
+                        ("Ctrl+T", lambda: self.new_page()), ("Ctrl+W", lambda: self.close_tab(self.tabs.currentIndex())),
                         ("Ctrl+F", lambda: (self.search.setFocus(), self.search.selectAll())), ("Ctrl+L", lambda: self.current_page().clear()),
                         ("Ctrl+=", lambda: self.set_zoom(self._zoom + .1)), ("Ctrl+-", lambda: self.set_zoom(self._zoom - .1)),
                         ("Ctrl+0", lambda: self.set_zoom(1.0))):
@@ -177,6 +181,10 @@ class RichWorkspace(QWidget):
     def new_page(self, title: str = "Chat") -> RichPage:
         page = RichPage(self, assets_dir=self.assets_dir, theme=self._theme)
         page.setZoomFactor(self._zoom)
+        if self._reveal_cfg:
+            page.set_reveal(**self._reveal_cfg)
+        if not self._virt:
+            page.set_virtualization(False)
         for name, (fn, w) in self._handlers.items():
             page.register(name, fn, widget=w)
         page.event.connect(lambda n, d, p=page: self._on_event(p, n, d))
@@ -232,6 +240,36 @@ class RichWorkspace(QWidget):
         order = ["auto", "light", "dark"]
         self.set_theme(order[(order.index(self._theme) + 1) % 3])
         self.current_page().add_message(f"Theme: **{self._theme}**", role="system")
+
+    # ---- streaming feel (see RichPage.set_reveal / set_virtualization / prefetch_libs)
+    def set_reveal(self, *, min_cps: Optional[int] = None, tau_ms: Optional[int] = None,
+                   word_snap: Optional[bool] = None, fade: Optional[bool] = None) -> None:
+        cfg = {k: v for k, v in dict(min_cps=min_cps, tau_ms=tau_ms, word_snap=word_snap, fade=fade).items() if v is not None}
+        self._reveal_cfg.update(cfg)
+        for p in self.pages():
+            p.set_reveal(**cfg)
+
+    def set_virtualization(self, on: bool) -> None:
+        self._virt = bool(on)
+        for p in self.pages():
+            p.set_virtualization(self._virt)
+
+    def prefetch_libs(self, *names: str) -> None:
+        for p in self.pages():
+            p.prefetch_libs(*names)
+
+    def _cmd_reveal(self, page: RichPage, arg: str) -> None:
+        nums = [x for x in arg.replace(",", " ").split() if x.replace(".", "", 1).isdigit()]
+        if not nums:
+            page.add_message(f"Reveal: {self._reveal_cfg or 'defaults'}\n\nUsage: `/reveal <min_chars_per_sec> [tau_ms]` (e.g. `/reveal 150 100`).", role="system")
+            return
+        self.set_reveal(min_cps=int(float(nums[0])), tau_ms=int(float(nums[1])) if len(nums) > 1 else None)
+        page.add_message(f"Reveal set: {self._reveal_cfg}", role="system")
+
+    @staticmethod
+    def _flag(arg: str, default: bool) -> bool:
+        a = arg.strip().lower()
+        return True if a in ("on", "1", "true", "yes") else False if a in ("off", "0", "false", "no") else default
 
     def set_zoom(self, z: float) -> None:
         self._zoom = max(0.5, min(2.5, z))
@@ -371,6 +409,9 @@ class RichWorkspace(QWidget):
     # ---- save / load
     def save_workspace(self, path: str) -> None:
         pages = self.pages()
+        if not pages:
+            Path(path).write_text(json.dumps({"version": 1, "tabs": []}), encoding="utf-8")
+            return
         out: list = [None] * len(pages)
         left = [len(pages)]
 
@@ -415,8 +456,13 @@ class RichWorkspace(QWidget):
         c("new", "new tab: /new [title]")(lambda ws, p, a: ws.new_page(a or "Chat"))
         c("close", "close this tab")(lambda ws, p, a: ws.close_tab(ws.tabs.currentIndex()))
         c("theme", "auto | light | dark")(lambda ws, p, a: ws.set_theme(a if a in ("auto", "light", "dark") else ws._theme))
-        c("zoom", "set zoom, e.g. /zoom 1.2")(lambda ws, p, a: ws.set_zoom(float(a or 1)))
+        c("zoom", "set zoom, e.g. /zoom 1.2")(lambda ws, p, a: ws.set_zoom(float(a) if a.replace(".", "", 1).isdigit() else 1.0))
         c("speed", "instant | smooth streaming")(lambda ws, p, a: [pg.set_stream_mode(a == "instant") for pg in ws.pages()])
+        c("reveal", "streaming speed: /reveal <min_cps> [tau_ms]")(lambda ws, p, a: ws._cmd_reveal(p, a))
+        c("words", "word-boundary reveal: on | off")(lambda ws, p, a: ws.set_reveal(word_snap=ws._flag(a, True)))
+        c("fade", "fade-in of new blocks: on | off")(lambda ws, p, a: ws.set_reveal(fade=ws._flag(a, True)))
+        c("virt", "unmount far off-screen messages: on | off")(lambda ws, p, a: ws.set_virtualization(ws._flag(a, True)))
+        c("prefetch", "preload libs: /prefetch katex mermaid chart hljs")(lambda ws, p, a: ws.prefetch_libs(*(a.split() or ["katex", "mermaid", "chart", "hljs"])))
         c("sh", "run a shell command: /sh ls -la")(lambda ws, p, a: ws.run_shell(p, a))
         c("detach", "clear pending attachments")(lambda ws, p, a: (ws._atts.clear(), ws._update_att_label()))
         c("export", "md | html | pdf")(lambda ws, p, a: {"html": p.export_html, "pdf": p.export_pdf}.get(a, p.export_markdown)())

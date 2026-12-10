@@ -80,7 +80,6 @@ class FakeWindow:
         self.status = ""
         self._output_raw = ""
         self.set_status = lambda msg, *a: setattr(self, "status", msg)
-        self._refresh_notes = lambda: None
         self._refresh_folders = lambda: None
 
         def _set_output(text, markdown=None):

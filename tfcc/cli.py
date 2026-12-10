@@ -13,7 +13,7 @@ from pathlib import Path
 
 import urllib.parse
 
-from . import citations, corpus, registry, render
+from . import citations, corpus, registry, render, rama_schema
 from .library import Library
 from .model import Document
 from .pipeline import PRESETS, clean_document
@@ -166,6 +166,8 @@ def cmd_clean(args) -> int:
     except (OSError, files.UnsupportedFormat, ValueError) as exc:
         return _fail(str(exc))
     clean_document(doc, preset=preset)
+    # Attach Rama schema after cleaning
+    rama_schema.attach_rama_schema_to_document(doc)
     text = (render.render_markdown(doc, citation_style=None) if fmt == "md"
             else render.render_text(doc, citation_style=None, width=args.width))
     _emit(text, args.out)
@@ -184,6 +186,8 @@ def cmd_fetch(args) -> int:
     args.style = args.style or st["citation_style"]
     args.format = args.format or st["output_format"]
     clean_document(doc, preset=preset)
+    # Attach Rama schema after cleaning
+    rama_schema.attach_rama_schema_to_document(doc)
     if args.polish:
         try:
             doc = polish_document(doc, NullModel(), threshold=args.polish_threshold)
@@ -417,6 +421,12 @@ def cmd_convert(args) -> int:
     if args.format == "jsonl":
         _emit(corpus_tools.to_jsonl([doc]), args.out)
         return 0
+    if args.format == "rama":
+        if not args.out:
+            return _fail("rama format needs --out FILE")
+        exporters.to_rama_schema(doc, args.out)
+        print(f"wrote {args.out}")
+        return 0
     text = render.render_markdown(doc, citation_style=args.style) if args.format == "md" \
         else render.render_text(doc, citation_style=args.style)
     _emit(text, args.out)
@@ -632,8 +642,8 @@ def add_extra_parsers(sub) -> None:
     q.add_argument("--preset", choices=sorted(PRESETS))
     q.set_defaults(func=cmd_quality)
 
-    cv = sub.add_parser("convert", help="export a library document as md, txt, jsonl, epub or docx")
-    cv.add_argument("id"); cv.add_argument("--format", choices=["md", "txt", "jsonl", "epub", "docx"])
+    cv = sub.add_parser("convert", help="export a library document as md, txt, jsonl, epub, docx or rama")
+    cv.add_argument("id"); cv.add_argument("--format", choices=["md", "txt", "jsonl", "epub", "docx", "rama"])
     cv.add_argument("--style", choices=citations.STYLES)
     cv.add_argument("--out"); cv.add_argument("--library"); cv.add_argument("--config")
     cv.set_defaults(func=cmd_convert)

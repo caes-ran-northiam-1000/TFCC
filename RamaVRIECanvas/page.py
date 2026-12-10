@@ -43,7 +43,8 @@ class RichPage(QWebEngineView):
             self._p.profile().downloadRequested.connect(_on_download)
             _DL_CONNECTED = True
 
-        self._handlers: dict[str, tuple[Callable, bool]] = {}
+        self._assets_dir = assets_dir
+        self._handlers: dict[str, tuple[Callable, bool]] = {"__lib": (self._serve_lib, False)}   # page-only: lazy library source
         self._queue: list[Callable] = []
         self._buf: list[str] = []
         self._ready = False
@@ -165,6 +166,19 @@ class RichPage(QWebEngineView):
         except Exception as e:
             self._js("resolve", cid, False, f"{type(e).__name__}: {e}")
 
+    def _serve_lib(self, args: Any) -> str:
+        """Source of a lazily loaded front-end library from ``assets_dir`` (offline mode). Whitelisted names only."""
+        from .html import CSS_LIBS, LIBS
+        args = args if isinstance(args, dict) else {}
+        name, kind = str(args.get("name", "")), str(args.get("kind") or "js")
+        table = CSS_LIBS if kind == "css" else LIBS
+        if name not in table or not self._assets_dir:
+            raise LookupError(f"no local copy of '{name}'")
+        path = Path(self._assets_dir) / table[name][1]
+        if not path.is_file():
+            raise FileNotFoundError(table[name][1])
+        return path.read_text(encoding="utf-8", errors="replace")
+
     # ---- handlers (Python callable from the page)
     def register(self, name: str, fn: Optional[Callable] = None, *, widget: bool = False):
         def deco(f):
@@ -194,6 +208,11 @@ class RichPage(QWebEngineView):
             self._buf.append(chunk)
             if not self._flush_timer.isActive():
                 self._flush_timer.start()
+
+    def resume(self, msg_id: str) -> None:
+        """Re-open a finished assistant message so more chunks can be appended to it (no clear, no flicker)."""
+        self._call("resume", msg_id)
+        self._set_streaming(True)
 
     def end(self) -> None:
         self._call("end")
@@ -232,6 +251,21 @@ class RichPage(QWebEngineView):
     def clear(self) -> None: self._call("clear")
     def scroll_to_bottom(self) -> None: self._call("scrollBottom")
     def set_stream_mode(self, instant: bool) -> None: self._call("speed", bool(instant))
+
+    def set_reveal(self, *, min_cps: Optional[int] = None, tau_ms: Optional[int] = None,
+                   word_snap: Optional[bool] = None, fade: Optional[bool] = None) -> None:
+        """Tune the streaming reveal. ``min_cps``: floor speed (chars/s); ``tau_ms``: backlog catch-up time constant
+        (smaller = snappier); ``word_snap``: reveal on word boundaries; ``fade``: fade-in of new blocks."""
+        cfg = {"minCps": min_cps, "tau": tau_ms, "word": word_snap, "fade": fade}
+        self._call("reveal", {k: v for k, v in cfg.items() if v is not None})
+
+    def set_virtualization(self, on: bool) -> None:
+        """Unmount far off-screen finished messages (default on). Turned off automatically while searching/exporting."""
+        self._call("virtualize", bool(on))
+
+    def prefetch_libs(self, *names: str) -> None:
+        """Warm lazily loaded libraries ('katex', 'mermaid', 'chart', 'hljs', 'worker') ahead of first use."""
+        self._call("prefetch", list(names))
     def set_theme(self, mode: str) -> None: self._call("theme", mode)       # "auto" | "light" | "dark"
     def push_to_widgets(self, name: str, data: Any = None) -> None: self._call("dispatch", name, data)
 
@@ -254,6 +288,7 @@ class RichPage(QWebEngineView):
 
     # ---- search / exports
     def find(self, text: str, backwards: bool = False) -> None:
+        self.set_virtualization(not text)            # every message must be in the DOM to be searchable
         if not text:
             self._p.findText("")
         elif backwards:
@@ -267,12 +302,20 @@ class RichPage(QWebEngineView):
 
     def export_html(self) -> None:
         self._flush()
-        self._run("window.rich.staticHtml()", lambda t: self._save_text(t, "conversation.html", "HTML (*.html)"))
+        self._js("virtualize", False)
+        def go():
+            self._run("window.rich.staticHtml()", lambda t: (self.set_virtualization(True), self._save_text(t, "conversation.html", "HTML (*.html)")))
+        QTimer.singleShot(450, go)                   # let remounted messages (and diagrams) finish rendering
 
     def export_pdf(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Export PDF", os.path.expanduser("~/conversation.pdf"), "PDF (*.pdf)")
         if path:
-            self._p.printToPdf(path)
+            self._flush()
+            self._js("virtualize", False)
+            def go():
+                self._p.printToPdf(path)
+                QTimer.singleShot(1500, lambda: self.set_virtualization(True))
+            QTimer.singleShot(600, go)
 
     def _save_text(self, text: Optional[str], name: str, flt: str) -> None:
         path, _ = QFileDialog.getSaveFileName(self, "Save", os.path.join(os.path.expanduser("~"), name), flt)

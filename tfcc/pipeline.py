@@ -15,6 +15,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
 
 from .model import Block, Document
 
@@ -567,6 +569,432 @@ def _clean_procedure_auto01(doc: Document) -> Document:
     return doc
 
 
+def _generate_rama_metadata(doc: Document) -> dict[str, Any]:
+    """Generate Rama AI schema metadata from a document.
+
+    Returns a dict with the rama schema fields:
+    - record_id: unique identifier based on source and timestamp
+    - collection: always "rama_master_knowledge"
+    - kind: "knowledge_qa" for now (could be inferred later)
+    - title: from document title
+    - text: from document text
+    - tags: auto-generated from content or existing tags
+    - created_at: from document.retrieved or current time
+    - updated_at: current time
+    - extensions: dynamic pool of extensions based on content analysis
+    """
+    from . import topics
+
+    # Generate record_id based on source and content hash
+    source_slug = re.sub(r"[^a-z0-9]+", "_", (doc.source_type or "unknown").lower())
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    record_id = f"{source_slug}_{doc.raw_hash[:8]}_{timestamp}"
+
+    # Generate tags if not present
+    if not doc.tags:
+        try:
+            topics.annotate(doc)
+            generated_tags = doc.extra.get("topics", [])
+        except Exception:
+            generated_tags = []
+    else:
+        generated_tags = list(doc.tags)
+
+    # Get timestamps
+    created_at = doc.retrieved if doc.retrieved else datetime.now().isoformat(timespec="seconds")
+    updated_at = datetime.now().isoformat(timespec="seconds")
+
+    # Generate dynamic extensions pool
+    extensions = _generate_extensions_pool(doc)
+
+    return {
+        "record_id": record_id,
+        "collection": "rama_master_knowledge",
+        "kind": "knowledge_qa",
+        "title": doc.title or "Untitled",
+        "text": doc.text or "",
+        "tags": generated_tags,
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "extensions": extensions,
+    }
+
+
+def _generate_extensions_pool(doc: Document) -> dict[str, Any]:
+    """Generate a dynamic pool of extensions based on document content analysis.
+
+    Only includes extensions that have meaningful values for the specific document.
+    This allows the schema to be flexible and context-aware.
+    """
+    extensions: dict[str, Any] = {}
+    text_lower = (doc.title + " " + doc.text).lower()
+    word_count = doc.word_count
+
+    # --- Domain inference ---
+    domain = _infer_domain_from_content(doc, text_lower)
+    if domain and domain != "general":
+        extensions["domain"] = domain
+
+    # --- Difficulty level ---
+    difficulty = _infer_difficulty_from_content(doc, word_count, text_lower)
+    if difficulty:
+        extensions["difficulty"] = difficulty
+
+    # --- Quality score ---
+    quality_score = _calculate_quality_score(doc, word_count)
+    if quality_score > 0:
+        extensions["quality_score"] = quality_score
+
+    # --- Language ---
+    if doc.language:
+        extensions["language"] = doc.language
+
+    # --- Content type ---
+    content_type = _infer_content_type(doc, text_lower)
+    if content_type:
+        extensions["content_type"] = content_type
+
+    # --- Educational level ---
+    edu_level = _infer_educational_level(doc, text_lower)
+    if edu_level:
+        extensions["educational_level"] = edu_level
+
+    # --- Media type ---
+    if doc.source_type:
+        media_type_map = {
+            "youtube": "video",
+            "video": "video",
+            "web": "web",
+            "file": "document",
+            "pdf": "document",
+            "docx": "document",
+        }
+        media_type = media_type_map.get(doc.source_type, "text")
+        extensions["media_type"] = media_type
+
+    # --- Has code blocks ---
+    if _has_code_blocks(doc, text_lower):
+        extensions["has_code"] = True
+
+    # --- Has math ---
+    if _has_math_content(doc, text_lower):
+        extensions["has_math"] = True
+
+    # --- Reading time ---
+    if doc.reading_time > 0:
+        extensions["reading_time_minutes"] = doc.reading_time
+
+    # --- Word count ---
+    if word_count > 0:
+        extensions["word_count"] = word_count
+
+    # --- Speaker count (for transcripts) ---
+    speaker_count = _count_speakers(doc)
+    if speaker_count > 0:
+        extensions["speaker_count"] = speaker_count
+
+    # --- Duration (for video/audio with timing) ---
+    duration = _calculate_duration(doc)
+    if duration > 0:
+        extensions["duration_seconds"] = duration
+
+    # --- Topic density ---
+    if doc.tags and word_count > 0:
+        extensions["topic_density"] = len(doc.tags) / word_count
+
+    # --- Sentence complexity ---
+    sentence_complexity = _calculate_sentence_complexity(doc.text)
+    if sentence_complexity > 0:
+        extensions["avg_sentence_length"] = sentence_complexity
+
+    # --- Has citations/references ---
+    if _has_citations(doc, text_lower):
+        extensions["has_citations"] = True
+
+    # --- Is tutorial ---
+    if _is_tutorial(doc, text_lower):
+        extensions["is_tutorial"] = True
+
+    # --- Has examples ---
+    if _has_examples(doc, text_lower):
+        extensions["has_examples"] = True
+
+    # --- Prerequisites (inferred) ---
+    prerequisites = _infer_prerequisites(doc, text_lower)
+    if prerequisites:
+        extensions["prerequisites"] = prerequisites
+
+    return extensions
+
+
+def _infer_domain_from_content(doc: Document, text_lower: str) -> str:
+    """Infer domain from source type and content keywords."""
+    # Map source types to initial domains
+    domain_map = {
+        "youtube": "video_education",
+        "video": "video_education",
+        "web": "web_article",
+        "file": "document",
+        "pdf": "document",
+        "docx": "document",
+    }
+    domain = domain_map.get(doc.source_type, "general")
+
+    # Refine based on title/content keywords
+    domain_keywords = {
+        "computer_science": ["computer", "programming", "code", "software", "algorithm", "data structure", "api", "database"],
+        "mathematics": ["math", "calculus", "algebra", "geometry", "statistics", "theorem", "proof", "equation"],
+        "science": ["physics", "chemistry", "biology", "science", "experiment", "molecule", "atom", "cell"],
+        "history": ["history", "historical", "ancient", "war", "century", "empire", "civilization", "revolution"],
+        "business": ["business", "economics", "finance", "market", "startup", "entrepreneur", "investment", "economy"],
+        "humanities": ["philosophy", "ethics", "religion", "literature", "art", "culture", "society"],
+        "health": ["health", "medicine", "medical", "disease", "treatment", "nutrition", "fitness"],
+        "technology": ["technology", "tech", "innovation", "ai", "machine learning", "robotics", "cryptocurrency"],
+        "law": ["law", "legal", "court", "justice", "rights", "constitution", "regulation"],
+        "education": ["education", "teaching", "learning", "school", "university", "curriculum", "pedagogy"],
+    }
+
+    for d, keywords in domain_keywords.items():
+        if any(kw in text_lower for kw in keywords):
+            return d
+
+    return domain
+
+
+def _infer_difficulty_from_content(doc: Document, word_count: int, text_lower: str) -> str:
+    """Infer difficulty level from document characteristics."""
+    # Base difficulty on word count
+    if word_count < 300:
+        base_difficulty = "beginner"
+    elif word_count < 1000:
+        base_difficulty = "intermediate"
+    else:
+        base_difficulty = "advanced"
+
+    # Adjust based on content complexity indicators
+    advanced_indicators = ["theorem", "proof", "advanced", "complex", "sophisticated", "graduate", "phd"]
+    beginner_indicators = ["introduction", "basics", "beginner", "101", "getting started", "overview"]
+
+    advanced_count = sum(1 for kw in advanced_indicators if kw in text_lower)
+    beginner_count = sum(1 for kw in beginner_indicators if kw in text_lower)
+
+    if advanced_count > beginner_count:
+        return "advanced"
+    elif beginner_count > advanced_count:
+        return "beginner"
+
+    return base_difficulty
+
+
+def _calculate_quality_score(doc: Document, word_count: int) -> float:
+    """Calculate quality score based on document characteristics."""
+    score = 0.5  # Base score
+
+    # Word count factor (prefer moderate length)
+    if 200 <= word_count <= 2000:
+        score += 0.2
+    elif word_count > 0:
+        score += 0.1
+
+    # Has title
+    if doc.title:
+        score += 0.1
+
+    # Has tags
+    if doc.tags:
+        score += 0.1
+
+    # Has structured content (headings, etc.)
+    if any(b.kind == "heading" for b in doc.blocks):
+        score += 0.1
+
+    # Has source URL
+    if doc.source_url:
+        score += 0.05
+
+    # Has author
+    if doc.authors:
+        score += 0.05
+
+    # Cap at 1.0
+    return min(score, 1.0)
+
+
+def _infer_content_type(doc: Document, text_lower: str) -> str:
+    """Infer content type from document characteristics."""
+    content_type_keywords = {
+        "tutorial": ["tutorial", "how to", "step by step", "guide", "walkthrough"],
+        "lecture": ["lecture", "class", "course", "professor", "university"],
+        "article": ["article", "post", "blog", "news"],
+        "documentation": ["documentation", "docs", "reference", "manual"],
+        "interview": ["interview", "q&a", "conversation", "discussion"],
+        "review": ["review", "analysis", "critique", "overview"],
+        "case_study": ["case study", "example", "use case"],
+    }
+
+    for content_type, keywords in content_type_keywords.items():
+        if any(kw in text_lower for kw in keywords):
+            return content_type
+
+    # Default based on source type
+    if doc.source_type in ("youtube", "video"):
+        return "video_content"
+    elif doc.source_type == "web":
+        return "web_content"
+
+    return "text_content"
+
+
+def _infer_educational_level(doc: Document, text_lower: str) -> str:
+    """Infer educational level from content."""
+    level_keywords = {
+        "k12": ["elementary", "middle school", "high school", "k-12", "grade"],
+        "undergraduate": ["undergraduate", "bachelor", "college", "101", "intro"],
+        "graduate": ["graduate", "master", "phd", "doctoral", "thesis", "dissertation"],
+        "professional": ["professional", "industry", "certification", "workplace"],
+    }
+
+    for level, keywords in level_keywords.items():
+        if any(kw in text_lower for kw in keywords):
+            return level
+
+    return None
+
+
+def _has_code_blocks(doc: Document, text_lower: str) -> bool:
+    """Check if document contains code blocks."""
+    code_indicators = ["```", "function(", "def ", "class ", "import ", "const ", "let ", "var "]
+    return any(indicator in text_lower for indicator in code_indicators)
+
+
+def _has_math_content(doc: Document, text_lower: str) -> bool:
+    """Check if document contains mathematical content."""
+    math_indicators = ["equation", "formula", "theorem", "proof", "integral", "derivative", "∫", "∑", "√"]
+    return any(indicator in text_lower for indicator in math_indicators)
+
+
+def _count_speakers(doc: Document) -> int:
+    """Count unique speakers in transcript blocks."""
+    speakers = {b.speaker for b in doc.blocks if b.speaker}
+    return len(speakers)
+
+
+def _calculate_duration(doc: Document) -> float:
+    """Calculate duration from caption timing if available."""
+    end_times = [b.end for b in doc.blocks if b.end is not None]
+    if end_times:
+        return max(end_times)
+    return 0.0
+
+
+def _calculate_sentence_complexity(text: str) -> float:
+    """Calculate average sentence length as a complexity metric."""
+    if not text:
+        return 0.0
+    sentences = re.split(r"[.!?]+", text)
+    sentences = [s.strip() for s in sentences if s.strip()]
+    if not sentences:
+        return 0.0
+    return sum(len(s.split()) for s in sentences) / len(sentences)
+
+
+def _has_citations(doc: Document, text_lower: str) -> bool:
+    """Check if document has citations or references."""
+    citation_indicators = ["reference", "citation", "bibliography", "source:", "according to", "et al"]
+    return any(indicator in text_lower for indicator in citation_indicators)
+
+
+def _is_tutorial(doc: Document, text_lower: str) -> bool:
+    """Check if document is a tutorial."""
+    tutorial_indicators = ["tutorial", "how to", "step by step", "guide", "learn to", "follow these steps"]
+    return any(indicator in text_lower for indicator in tutorial_indicators)
+
+
+def _has_examples(doc: Document, text_lower: str) -> bool:
+    """Check if document contains examples."""
+    example_indicators = ["example", "for instance", "such as", "like:", "e.g.", "for example"]
+    return any(indicator in text_lower for indicator in example_indicators)
+
+
+def _infer_prerequisites(doc: Document, text_lower: str) -> list[str]:
+    """Infer prerequisites from content."""
+    prerequisites = []
+
+    # Common prerequisite keywords
+    prereq_map = {
+        "programming": ["python", "javascript", "programming", "coding"],
+        "mathematics": ["algebra", "calculus", "statistics"],
+        "statistics": ["probability", "math"],
+        "machine learning": ["python", "statistics", "linear algebra"],
+        "web development": ["html", "css", "javascript"],
+    }
+
+    for prereq, keywords in prereq_map.items():
+        if any(kw in text_lower for kw in keywords):
+            prerequisites.append(prereq)
+
+    return prerequisites[:5]  # Limit to top 5
+
+
+def _clean_youtube_auto(doc: Document) -> Document:
+    """youtube-auto preset: Standard cleaning with Rama AI schema metadata.
+
+    Performs the standard TFCC cleaning pipeline (dedupe, paragraph joining, etc.)
+    and then generates Rama AI schema metadata automatically based on content
+    and timing information."""
+    cfg = PRESETS["youtube-auto"]
+
+    # Sound cues like [music] are meant to go, so they do not count as lost content.
+    source_words = _TAG_RE.sub(" ", doc.text).split()
+    if any(b.kind == "caption" for b in doc.blocks):
+        lines: list[Line] = []
+        removed_tags = 0
+        for b in doc.blocks:
+            if b.kind == "heading":
+                lines.append(Line(text=b.text, chapter=True, anchor=b.anchor))
+                continue
+            if b.kind != "caption":
+                continue
+            raw_text = normalise_text(b.text)
+            removed_tags += len(_TAG_RE.findall(raw_text))
+            t = _WS_RE.sub(" ", _TAG_RE.sub(" ", raw_text)).strip()
+            if not t:
+                continue
+            if _CHAPTER_RE.fullmatch(t):
+                lines.append(Line(text=t, chapter=True, anchor=b.anchor))
+            else:
+                lines.append(Line(text=t, speaker=b.speaker, start=b.start,
+                                  end=b.end, anchor=b.anchor))
+        doc.history.append({"stage": "sound_tags", "removed": removed_tags})
+        do_dedupe = cfg["dedupe"] and doc.transcript_type != "Manual"
+        if do_dedupe:
+            lines, removed = dedupe_rolling(lines)
+            doc.history.append({"stage": "dedupe", "removed_words": removed})
+        doc.blocks = join_paragraphs(
+            lines, keep_chapters=True, markdown=True,
+            paragraph_words=cfg["paragraph_words"], hard_words=cfg["hard_words"],
+            gap_seconds_min_words=cfg["gap_min_words"],
+        )
+        for b in doc.blocks:
+            if b.kind == "paragraph":
+                b.text = normalise_text(b.text)
+    else:
+        # Non-caption text: just whitespace cleanup
+        doc.blocks = [Block(kind="paragraph", text=normalise_text(b.text)) for b in doc.blocks]
+
+    # Calculate retention ratio
+    final_words = doc.text.split()
+    retained = len(final_words) / len(source_words) if source_words else 1.0
+    doc.history.append({"stage": "retention", "ratio": retained})
+
+    # Generate Rama AI schema metadata
+    rama_metadata = _generate_rama_metadata(doc)
+    doc.extra["rama_schema"] = rama_metadata
+    doc.history.append({"stage": "rama_schema", "generated": True})
+
+    return doc
+
+
 def clean_document(doc: Document, preset: str = "default") -> Document:
     """Clean a Document and log each stage in its history.
 
@@ -575,6 +1003,8 @@ def clean_document(doc: Document, preset: str = "default") -> Document:
     and the final retention ratio is logged so loss is visible.
     """
     cfg = PRESETS[preset]
+    if preset == "youtube-auto":
+        return _clean_youtube_auto(doc)
     if preset == "wikipedia_auto_2":
         return _clean_wikipedia_auto2(doc)
     if preset == "code_auto_01":

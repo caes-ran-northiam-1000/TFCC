@@ -122,10 +122,24 @@ pre.term{font:13px/1.45 ui-monospace,Menlo,Consolas,monospace;background:#0d0d10
 .overlay img.big{max-width:100%;max-height:78vh;display:block;margin:0 auto}
 .streaming .content>.blk.txt:last-child>:last-child::after{content:"";display:inline-block;width:.5em;height:1.05em;margin-left:3px;vertical-align:-.15em;background:var(--accent);border-radius:3px;animation:blink 1s steps(2) infinite}
 @keyframes blink{50%{opacity:0}}
-.mactions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:10px;padding:6px 8px;border:1px solid var(--border);border-radius:12px;background:var(--card);width:max-content;max-width:100%;opacity:0;transition:opacity .2s}.msg:hover .mactions{opacity:1}
-.chat-mode .msg.assistant .mactions{display:none!important}
+.mactions{display:flex;gap:6px;margin-top:10px;opacity:0;transition:opacity .2s}.msg:hover .mactions{opacity:1}
 #jump{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:50;box-shadow:0 6px 20px rgba(0,0,0,.25);background:var(--bg)}
 @media print{.mactions,.actions,#jump,.filter{display:none!important}.art{break-inside:avoid}.body.collapsed{max-height:none}.body.collapsed::after{display:none}}
+
+/* v2: virtualisation, fade-in, table skeleton */
+.msg{content-visibility:auto;contain-intrinsic-size:auto 420px}
+.msg.user,.msg.system,.msg.streaming,.msg:has(.menu),.msg:has(.overlay),.msg:has(iframe.widget){content-visibility:visible}
+.msg.unmounted .mactions{opacity:.35}
+.blk.fresh{animation:vfade .28s ease-out both}
+@keyframes vfade{from{opacity:.25}to{opacity:1}}
+.tskel{margin:1.1em 0;border:1px solid var(--border);border-radius:14px;padding:12px 14px;display:grid;gap:11px;background:var(--card)}
+.tsr{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:14px}
+.tsr i{display:block;height:12px;border-radius:6px;background:linear-gradient(90deg,var(--border),var(--bg),var(--border));background-size:200% 100%;animation:shim 1.3s linear infinite}
+.tsr:first-child i{height:14px;opacity:.9}
+@keyframes shim{to{background-position:-200% 0}}
+code.mathpending{opacity:.65}
+@media (prefers-reduced-motion:reduce){.blk.fresh{animation:none}.tsr i{animation:none}}
+@media print{.msg{content-visibility:visible!important}}
 </style>
 __LIBS__
 </head><body><div id="chat"></div><button id="jump" class="btn" hidden>&#8595; Latest</button>
@@ -162,7 +176,11 @@ let THEME_MODE="auto",EFF="light",SPEED="smooth",mid=0,wid=0,sid=0;
 function parseInfo(info){info=(info||"").trim();const m=/^(\S*)\s*([\s\S]*)$/.exec(info);const rest=m[2]||"";
   const t=/title=(?:"([^"]*)"|'([^']*)'|(\S+))/.exec(rest);return {lang:(m[1]||"").toLowerCase(),title:t?(t[1]??t[2]??t[3]):"",rest}}
 const nearBottom=(px=90)=>innerHeight+scrollY>=document.documentElement.scrollHeight-px;
-const toBottom=()=>scrollTo(0,document.documentElement.scrollHeight);
+/* scroll controller: "follow" = pinned to the newest content. Scrolling up releases it; reaching the bottom (or Latest) re-engages it. */
+const SC={follow:true,prog:false,y:0,raf:0};
+function hardBottom(){SC.prog=true;scrollTo(0,document.documentElement.scrollHeight);requestAnimationFrame(()=>{SC.prog=false;SC.y=scrollY})}
+function pin(){if(SC.raf)return;SC.raf=requestAnimationFrame(()=>{SC.raf=0;if(SC.follow)hardBottom()})}
+const toBottom=()=>{SC.follow=true;hardBottom()};
 
 /* ================= Python bridge ================= */
 let BR=null;const OUT=[],PEND=new Map();let cid=0;
@@ -172,6 +190,101 @@ const emitPy=(name,data)=>toPy({type:"event",name,data});
 function callPy(name,args,origin="page"){return new Promise((res,rej)=>{if(!HAS_PY())return rej(new Error("no Python bridge"));const id=++cid;PEND.set(id,{res,rej});toPy({type:"call",id,name,args,origin})})}
 if(HAS_PY()&&window.QWebChannel)new QWebChannel(qt.webChannelTransport,ch=>{BR=ch.objects.bridge;OUT.splice(0).forEach(s=>BR.post(s));toPy({type:"ready"})});
 
+/* ================= lazy libraries + worker ================= */
+const LIBCFG=__LIBCFG__;
+const LIBNEED={chart:["chart"],mermaid:["mermaid"],math:["katex"],latex:["katex"],tex:["katex"]};
+const libReady=n=>!!(LIBCFG[n]&&window[LIBCFG[n].global]);
+const libP={};
+const idle=(fn,t=300)=>window.requestIdleCallback?requestIdleCallback(fn,{timeout:t}):setTimeout(fn,16);
+async function libSource(n,kind){const c=LIBCFG[n];
+  if(c&&(kind==="css"?(c.css&&c.css.local):c.local)&&HAS_PY()){try{return await callPy("__lib",{name:n,kind:kind||"js"})}catch(e){}}
+  return null}
+function injectStyle(text){const s=document.createElement("style");s.textContent=text;document.head.append(s)}
+function linkStyle(url){return new Promise(res=>{const l=document.createElement("link");l.rel="stylesheet";l.href=url;l.onload=l.onerror=()=>res();document.head.append(l)})}
+function scriptTag(url){return new Promise((res,rej)=>{const s=document.createElement("script");s.src=url;s.onload=()=>res();s.onerror=()=>rej(new Error("failed to load "+url));document.head.append(s)})}
+function loadLib(n){
+  const c=LIBCFG[n];if(!c)return Promise.reject(new Error("unknown library "+n));
+  if(libReady(n))return Promise.resolve();
+  if(libP[n])return libP[n];
+  return libP[n]=(async()=>{
+    const cssP=c.css?(async()=>{const t=await libSource(n,"css");if(t!=null)injectStyle(t);else await linkStyle(c.css.url)})():null;
+    const src=await libSource(n);
+    if(src!=null){const s=document.createElement("script");s.textContent=src;document.head.append(s)}else await scriptTag(c.url);
+    if(cssP)await cssP;
+    if(!libReady(n))throw new Error(n+" did not initialise");
+    configureLibs();if(n==="katex")upgradeMath();
+  })().catch(e=>{delete libP[n];throw e});
+}
+const loadLibs=a=>Promise.all(a.map(loadLib));
+function configureLibs(){
+  if(window.mermaid)mermaid.initialize({startOnLoad:false,theme:EFF==="dark"?"dark":"default",securityLevel:"strict",flowchart:{htmlLabels:false}});
+  if(window.Chart){Chart.defaults.color=cssVar("--muted");Chart.defaults.borderColor=cssVar("--border");Chart.defaults.font.family=getComputedStyle(document.body).fontFamily}
+}
+/* heavy, DOM-free work (highlight.js, big CSV parses) runs in one Web Worker; every job has a main-thread idle fallback */
+const WK={p:null,pend:new Map(),n:0,dead:false};
+const WORKER_BODY=`onmessage=e=>{const m=e.data;try{
+ if(m.t==="hl"){if(!__H)throw new Error("highlight.js unavailable");let v=null;if(m.lang&&__H.getLanguage(m.lang))v=__H.highlight(m.code,{language:m.lang,ignoreIllegals:true}).value;postMessage({id:m.id,ok:true,v})}
+ else if(m.t==="csv"){postMessage({id:m.id,ok:true,v:parseCSV(m.text)})}
+ else throw new Error("unknown job "+m.t)
+}catch(err){postMessage({id:m.id,ok:false,v:String(err&&err.message||err)})}}`;
+function workerBoot(){
+  if(WK.p)return WK.p;
+  return WK.p=(async()=>{
+    if(typeof Worker==="undefined")throw new Error("no Worker");
+    const src=await libSource("hljs");
+    const head=src!=null?src+"\n;":"try{importScripts("+JSON.stringify(LIBCFG.hljs.url)+")}catch(e){}\n";
+    const body=head+"const __H=typeof hljs!==\"undefined\"?hljs:null;\n"+parseCSV.toString()+"\n"+WORKER_BODY;
+    const w=new Worker(URL.createObjectURL(new Blob([body],{type:"text/javascript"})));
+    w.onmessage=e=>{const m=e.data,p=WK.pend.get(m.id);if(!p)return;WK.pend.delete(m.id);m.ok?p.res(m.v):p.rej(new Error(m.v))};
+    w.onerror=()=>{WK.dead=true;WK.pend.forEach(p=>p.rej(new Error("worker failed")));WK.pend.clear()};
+    return w})().catch(e=>{WK.dead=true;throw e});
+}
+function workerCall(t,payload){
+  if(WK.dead)return Promise.reject(new Error("worker unavailable"));
+  return workerBoot().then(w=>new Promise((res,rej)=>{const id=++WK.n;WK.pend.set(id,{res,rej});w.postMessage(Object.assign({t,id},payload))}));
+}
+/* syntax highlighting: paint instantly (cache / highlighted prefix + plain suffix), then upgrade from the worker */
+const HLC=new Map(),HLP={},HLI={};
+const hlKey=(l,c)=>l+"\0"+c.length+":"+hash(c);
+function hlStore(l,c,html){const k=hlKey(l,c);if(HLC.size>300)HLC.delete(HLC.keys().next().value);HLC.set(k,html);HLP[l]={code:c,html}}
+function hlInitial(lang,code){
+  if(!lang)return esc(code);
+  const k=hlKey(lang,code);if(HLC.has(k))return HLC.get(k);
+  const p=HLP[lang];if(p&&p.code.length&&code.startsWith(p.code))return p.html+esc(code.slice(p.code.length));
+  return esc(code);
+}
+function hlMain(lang,code){return loadLib("hljs").then(()=>new Promise(r=>idle(()=>{try{r(hljs.getLanguage(lang)?hljs.highlight(code,{language:lang,ignoreIllegals:true}).value:null)}catch(e){r(null)}},600)))}
+function hlRequest(lang,code){return workerCall("hl",{lang,code}).catch(()=>hlMain(lang,code))}
+function hlApply(c,lang,code,html){const h=html==null?esc(code):html;hlStore(lang,code,h);if(c.isConnected)c.innerHTML=h}
+function hlSchedule(c,lang,code,live){
+  if(!lang||HLC.has(hlKey(lang,code)))return;
+  if(!live){hlRequest(lang,code).then(h=>hlApply(c,lang,code,h)).catch(()=>{});return}
+  const s=HLI[lang]||(HLI[lang]={busy:false,next:null});s.next={c,code};          /* live tails: coalesce to the newest text */
+  const pump=()=>{if(s.busy||!s.next)return;const {c,code}=s.next;s.next=null;s.busy=true;
+    hlRequest(lang,code).then(h=>hlApply(c,lang,code,h)).catch(()=>{}).finally(()=>{s.busy=false;pump()})};
+  pump();
+}
+/* placeholders for artifacts whose library (or parse job) is still loading */
+function lazyBuild(need,lang,code,p,opts){
+  const {fig,body}=makeArt(lang==="mermaid"?"Diagram":lang==="chart"?"Chart":"Math","",[]);body.append(el("div","loading","Loading\u2026"));
+  loadLibs(need).then(()=>{const real=build(lang,code,p,opts);if(fig.isConnected)fig.replaceWith(real);else dispose(real)})
+    .catch(e=>{body.innerHTML="";body.append(el("pre","err",esc(e.message||e)))});
+  return fig;
+}
+const CSV_BIG=40000,CSVC=new Map();
+function asyncCsv(code,p,opts){
+  const {fig,body}=makeArt("CSV","",[]);body.append(el("div","loading","Parsing\u2026"));
+  const key=hash(code)+":"+code.length;
+  const job=CSVC.has(key)?Promise.resolve(CSVC.get(key)):workerCall("csv",{text:code.trim()})
+    .catch(()=>new Promise(r=>idle(()=>r(parseCSV(code.trim())),600)))
+    .then(rows=>{if(CSVC.size>8)CSVC.delete(CSVC.keys().next().value);CSVC.set(key,rows);return rows});
+  job.then(rows=>{if(!rows.length)throw new Error("empty");const real=tableFrom(rows[0],rows.slice(1));
+    if(!opts.big)addExpand(real,()=>build("csv",code,p,{big:true}),p.title||"csv");
+    if(fig.isConnected)fig.replaceWith(real);else dispose(real)})
+    .catch(e=>{body.innerHTML="";body.append(el("pre","err",esc(e.message||e)))});
+  return fig;
+}
+
 /* ================= theme ================= */
 const mq=matchMedia("(prefers-color-scheme: dark)");
 const THEME_VARS=["--bg","--fg","--muted","--card","--border","--accent","--ok","--bad"];
@@ -179,8 +292,7 @@ const themeVars=()=>Object.fromEntries(THEME_VARS.map(v=>[v,cssVar(v)]));
 function applyTheme(mode){
   THEME_MODE=mode;const eff=mode==="auto"?(mq.matches?"dark":"light"):mode;const changed=eff!==EFF;EFF=eff;
   document.documentElement.dataset.theme=eff;
-  if(window.mermaid)mermaid.initialize({startOnLoad:false,theme:eff==="dark"?"dark":"default",securityLevel:"strict",flowchart:{htmlLabels:false}});
-  if(window.Chart){Chart.defaults.color=cssVar("--muted");Chart.defaults.borderColor=cssVar("--border");Chart.defaults.font.family=getComputedStyle(document.body).fontFamily}
+  configureLibs();
   $$("iframe.widget").forEach(f=>f.contentWindow&&f.contentWindow.postMessage({t:"theme",mode:eff,vars:themeVars()},"*"));
   if(changed)messages.forEach(m=>m.rerender());
   emitPy("theme",{mode:eff});
@@ -216,7 +328,12 @@ document.addEventListener("click",()=>$$(".menu").forEach(m=>m.remove()));
 function errArt(kind,msg,src){const {fig,body}=makeArt(kind+" error","",[{label:"Copy source",fn:b=>copyText(src,b)}]);body.append(el("pre","err",esc(msg)));return fig}
 
 /* ================= math ================= */
-function tex(s,display){try{return window.katex?katex.renderToString(s,{displayMode:display,throwOnError:false}):`<code>${esc(s)}</code>`}catch(e){return `<code>${esc(s)}</code>`}}
+function tex(s,display){
+  if(window.katex){try{return katex.renderToString(s,{displayMode:display,throwOnError:false})}catch(e){return `<code>${esc(s)}</code>`}}
+  loadLib("katex").catch(()=>{});            /* KaTeX is loaded on first use; placeholders are upgraded in place */
+  return `<code class="mathpending" data-d="${display?1:0}" data-t="${esc(s)}">${esc(s)}</code>`;
+}
+function upgradeMath(){$$(".mathpending").forEach(n=>{const h=tex(n.dataset.t,n.dataset.d==="1");if(window.katex){const tp=document.createElement("template");tp.innerHTML=DOMPurify.sanitize(h);n.replaceWith(tp.content)}})}
 function buildMath(code){const {fig,body}=makeArt("Math","",[{label:"Copy TeX",fn:b=>copyText(code,b)}]);body.innerHTML=tex(code,true);return fig}
 
 /* ================= ANSI ================= */
@@ -276,9 +393,8 @@ function buildCode(code,p,opts={}){
   const long=lines>40&&!opts.live&&!opts.big;
   if(long)acts.unshift({label:"Expand",fn:b=>{const c=body.classList.toggle("collapsed");b.textContent=c?"Expand":"Collapse"}});
   const {fig,body}=makeArt(lang||"code",p.title||`${lines} line${lines===1?"":"s"}`,acts);
-  pre=el("pre");const c=el("code","hljs");let html;
-  try{html=window.hljs&&lang&&hljs.getLanguage(lang)?hljs.highlight(code,{language:lang}).value:esc(code)}catch(e){html=esc(code)}
-  c.innerHTML=html;pre.append(c);body.append(pre);if(long)body.classList.add("collapsed");return fig;
+  pre=el("pre");const c=el("code","hljs");c.innerHTML=hlInitial(lang,code);
+  pre.append(c);body.append(pre);if(long)body.classList.add("collapsed");hlSchedule(c,lang,code,!!opts.live);return fig;
 }
 
 /* ================= chart ================= */
@@ -312,14 +428,15 @@ function buildChart(src){
 function tableData(t){const hd=[...(t.tHead?.rows[0]?.cells||[])].map(c=>c.textContent.trim());
   const rows=[...(t.tBodies[0]?.rows||[])].map(r=>[...r.cells].map(c=>c.textContent.trim()));return {hd,rows}}
 function enhanceTable(t){
+  if(!t.tBodies.length)t.append(el("tbody"));
   const f=el("input","filter");f.placeholder="Filter\u2026";
   const total=()=>t.tBodies[0].rows.length;
   const act=[{label:"Chart",fn:b=>{
       if(fig._chart){dispose(fig._chart);fig._chart.remove();fig._chart=null;b.classList.remove("on");return}
       const d=tableData(t),cols=d.hd.map((h,i)=>({h,i})).filter(x=>x.i>0&&d.rows.length&&d.rows.every(r=>r[x.i]===""||isNum(r[x.i])));
-      if(!cols.length||!window.Chart){flash(b,"No numeric columns");return}
-      const c=buildChart(JSON.stringify({type:"bar",title:"Chart of table",data:{labels:d.rows.map(r=>r[0]),datasets:cols.map(x=>({label:x.h,data:d.rows.map(r=>toNum(r[x.i])||0)}))}}));
-      fig.after(c);fig._chart=c;b.classList.add("on")}},
+      if(!cols.length){flash(b,"No numeric columns");return}
+      loadLib("chart").then(()=>{const c=buildChart(JSON.stringify({type:"bar",title:"Chart of table",data:{labels:d.rows.map(r=>r[0]),datasets:cols.map(x=>({label:x.h,data:d.rows.map(r=>toNum(r[x.i])||0)}))}}));
+      fig.after(c);fig._chart=c;b.classList.add("on")}).catch(()=>flash(b,"Chart unavailable"))}},
     {label:"Copy",fn:b=>{const d=tableData(t);copyText([d.hd,...d.rows].map(r=>r.join("\t")).join("\n"),b)}},
     {label:"Export",menu:[
       {label:"CSV",fn:()=>{const d=tableData(t);saveText(toCSV(d.hd,d.rows),"table.csv","text/csv")}},
@@ -364,7 +481,7 @@ function buildMermaid(src){
     if(a.menu)b.onclick=e=>{e.stopPropagation();const open=$(".menu",box);$$(".menu").forEach(m=>m.remove());if(open)return;const m=el("div","menu");a.menu.forEach(it=>{const mb=el("button",null,esc(it.label));mb.onclick=ev=>{ev.stopPropagation();m.remove();it.fn()};m.append(mb)});box.append(m)};
     else b.onclick=()=>a.fn(b);box.append(b)});
   body.append(el("div","loading","Rendering diagram\u2026"));const id="mm"+(++mid);
-  mmQueue=mmQueue.then(()=>mermaid.render(id,src)).then(r=>{body.innerHTML=r.svg}).catch(e=>{body.innerHTML="";body.append(el("pre","err",esc(e.message||e)));document.getElementById("d"+id)?.remove()});
+  mmQueue=mmQueue.then(()=>new Promise(r=>idle(r,500))).then(()=>mermaid.render(id,src)).then(r=>{body.innerHTML=r.svg}).catch(e=>{body.innerHTML="";body.append(el("pre","err",esc(e.message||e)));document.getElementById("d"+id)?.remove()});
   return fig;
 }
 function buildSvg(src){
@@ -519,10 +636,11 @@ const LIVE=new Set(["thinking","terminal","ansi","log","diff","patch"]);
 const isLive=l=>LIVE.has(l)||!SPECIAL.has(l);
 function build(lang,code,p,opts={}){
   p=p||{lang,title:"",rest:""};let fig;
+  const need=LIBNEED[lang];if(need&&!need.every(libReady))return lazyBuild(need,lang,code,p,opts);
   switch(lang){
     case "chart":fig=buildChart(code);break;
     case "table":fig=buildTable(code);break;
-    case "csv":fig=buildCsv(code);break;
+    case "csv":fig=code.length>CSV_BIG?asyncCsv(code,p,opts):buildCsv(code);break;
     case "mermaid":fig=buildMermaid(code);break;
     case "widget":fig=buildWidget(code,p);break;
     case "svg":fig=buildSvg(code);break;
@@ -566,7 +684,7 @@ function splitOpenFence(s){
 }
 const CALL={note:"Note",tip:"Tip",important:"Important",warning:"Warning",danger:"Danger"};
 function postProcess(w){
-  $$("table",w).forEach(t=>{if(!t.closest(".art"))t.replaceWith(enhanceTable(t))});
+  $$("table",w).forEach(t=>{if(!t.closest(".art")){const ph=document.createComment("");t.replaceWith(ph);ph.replaceWith(enhanceTable(t))}});
   $$("blockquote",w).forEach(b=>{const p=b.firstElementChild,m=p&&/^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|DANGER)\]/i.exec(p.textContent);
     if(m){const k=m[1].toLowerCase();b.className="callout k-"+k;p.innerHTML=p.innerHTML.replace(/\[!\w+\]\s*(<br>)?/i,"");b.prepend(el("div","ct",CALL[k]))}});
   $$("a[href]",w).forEach(a=>{if(a.href.startsWith("tfcc-chat-action:")){a.target="_self";return}a.target="_blank";a.rel="noopener"});
@@ -583,67 +701,256 @@ function pendingEl(lang,code){
   const lines=code.split("\n"),pre=el("pre","pending");pre.textContent=`${lang||"code"} \u00B7 streaming\u2026 (${lines.length} lines)\n`+lines.slice(-8).join("\n");return pre;
 }
 
+/*@pure-start*/
+/* ---- streaming helpers: DOM-free, unit-tested in isolation ---- */
+const WB_RE=/[\s\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/;
+function paraStart(s){let m,last=0;const re=/\n[ \t]*\n/g;while((m=re.exec(s)))last=m.index+m[0].length;return last}
+function lastBreak(p){for(let i=p.length-1;i>=0;i--)if(WB_RE.test(p[i]))return i+1;return 0}
+/* how many chars of `p` (pending text) to reveal, given a time-based budget `n`; snaps to word ends */
+function snapWord(p,n,final,stalled){
+  const len=p.length;
+  if(n>=len)return (final||stalled)?len:lastBreak(p);
+  let i=n;const lim=Math.min(len,n+24);
+  while(i<lim&&!WB_RE.test(p[i]))i++;
+  if(i<lim)i++;                                         /* stopped on a break char: include it */
+  else if(i>=len)return (final||stalled)?len:lastBreak(p); /* ran off the end of pending mid-word */
+  if(i<len){const c=p.charCodeAt(i-1);if(c>=0xD800&&c<=0xDBFF)i++}  /* never split a surrogate pair */
+  return Math.min(i,len);
+}
+/* close dangling display math ($$ / \[) so a half-streamed block renders as math, not raw TeX */
+function healBlockMath(s){
+  const t=s.replace(/(^|\n) {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n {0,3}\2[`~]*[ \t]*(?=\n|$)/g,"$1");
+  const d=t.match(/\$\$/g);if(d&&d.length%2)return s+"\n$$";
+  const o=(t.match(/\\\[/g)||[]).length,c=(t.match(/\\\]/g)||[]).length;
+  return o>c?s+"\n\\]":s;
+}
+/* auto-close unterminated inline markdown in one paragraph: `code`, **bold**, *em*, ~~del~~, ==hl==, $math$, [link](url */
+function healSeg(seg){
+  let m;
+  if((m=/(!?)\[([^\[\]\n]*)\]\(([^()\s]*)$/.exec(seg)))seg=m[1]?seg.slice(0,m.index):seg+")";
+  else if((m=/!\[[^\[\]\n]*(?:\](?:\()?)?$/.exec(seg)))seg=seg.slice(0,m.index);   /* half-typed image: never fetch a partial URL */
+  const n=seg.length,stack=[];let i=0,cut=-1,codeClose="",mathClose="";
+  const ws=c=>c===undefined||/\s/.test(c),al=c=>c!==undefined&&/[0-9A-Za-z]/.test(c);
+  scan:while(i<n){
+    const c=seg[i];
+    if(c==="\\"){i+=2;continue}
+    if(c==="`"){
+      let j=i;while(seg[j]==="`")j++;
+      const L=j-i;let k=j,found=-1;
+      while(k<n){if(seg[k]==="`"){let q=k;while(seg[q]==="`")q++;if(q-k===L){found=k;break}k=q}else k++}
+      if(found<0){if(j>=n)cut=i;else codeClose="`".repeat(L);break scan}
+      i=found+L;continue;
+    }
+    if(c==="$"){
+      if(seg[i+1]==="$"){i+=2;continue}
+      let k=i+1,found=-1;
+      while(k<n){const d=seg[k];if(d==="\n")break;if(d==="\\"){k+=2;continue}
+        if(d==="$"&&!ws(seg[k-1])&&!/\d/.test(seg[k+1]||"")){found=k;break}k++}
+      if(found>=0){i=found+1;continue}
+      if(/[A-Za-z\\{(]/.test(seg[i+1]||"")&&!al(seg[i-1])){mathClose="$";break scan}
+      i++;continue;
+    }
+    if(c==="*"||c==="_"||c==="~"||c==="="){
+      let j=i;while(seg[j]===c)j++;
+      const L=j-i,prev=seg[i-1],next=seg[j],atEnd=j>=n;let closed=false;const sizes=[];
+      if(c==="~"||c==="="){if(L>=2)sizes.push(2)}else{let l=L;while(l>0){const w=l>=2?2:1;sizes.push(w);l-=w}}
+      for(const w of sizes){
+        const mk=c.repeat(w);
+        const canOpen=!ws(next)&&(c==="~"||c==="="||!al(prev));
+        const canClose=!ws(prev)&&(c!=="_"||!al(next));
+        if(canClose&&stack.includes(mk)){while(stack.pop()!==mk);closed=true}
+        else if(canOpen)stack.push(mk);
+      }
+      if(atEnd&&!closed){
+        const top=stack[stack.length-1];
+        const partial=top&&top[0]===c&&L<top.length;                         /* lone '*' typed after '**x' */
+        const stray=ws(prev)&&((c==="*"||c==="_")?L>=1:L>=2);                 /* opener typed, nothing after it yet */
+        if(partial||stray)cut=i;
+      }
+      i=j;continue;
+    }
+    i++;
+  }
+  const out=cut>=0?seg.slice(0,cut):seg,close=codeClose+mathClose+stack.reverse().join("");
+  if(!close)return out;
+  const tw=/\s*$/.exec(out)[0];return out.slice(0,out.length-tw.length)+close+tw;
+}
+function healInline(s){
+  const ps=paraStart(s),seg=s.slice(ps);
+  if(!seg||/(^|\n) {0,3}(`{3,}|~{3,})/.test(seg)||seg.includes("$$")||/\\[\[\(\]\)]/.test(seg))return s;
+  return s.slice(0,ps)+healSeg(seg);
+}
+/* a table is held back as a skeleton until header + separator are complete; a trailing half-typed row is held back too */
+function tableGuard(s){
+  const ps=paraStart(s),seg=s.slice(ps);
+  if(!seg.trim())return {text:s};
+  const complete=seg.endsWith("\n"),all=seg.split("\n"),L=complete?all.slice(0,-1):all;
+  if(!L.length||!L.every(l=>/^\s*\|/.test(l)))return {text:s};
+  const isSep=l=>/^\s*\|\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(l);
+  const cols=Math.max(1,L[0].trim().replace(/^\||\|$/g,"").split("|").length);
+  const l1done=L.length>2||(L.length===2&&complete);
+  if(L.length<2||!l1done)return {text:s.slice(0,ps),skel:cols};
+  if(!isSep(L[1]))return {text:s};
+  if(!complete&&L.length>=3)return {text:s.slice(0,s.length-all[all.length-1].length),skel:0};
+  return {text:s,skel:0};
+}
+/* lex only the unstable tail: tokens before the last two blocks are frozen in `st` and never re-lexed */
+function lexIncr(st,head,lexFn,guardFn){
+  let base=st.raw;
+  if(!base||!head.startsWith(base)){base="";st.raw="";st.toks=[]}
+  const rest=head.slice(base.length),g=guardFn?guardFn(rest):null;
+  const all=lexFn(g?g.text:rest),ns=all.filter(t=>t.type!=="space"),toks=st.toks.concat(ns);
+  if(ns.length>2){
+    let seen=0,cut=all.length;
+    for(let i=all.length-1;i>=0;i--)if(all[i].type!=="space"&&++seen===2){cut=i;break}
+    let raw="",cnt=0,safeRaw="",safeCnt=0,odd=0,br=0;
+    for(let i=0;i<cut;i++){
+      const t=all[i];raw+=t.raw;if(t.type!=="space")cnt++;
+      if(t.type!=="code"){const r=t.raw;odd^=((r.match(/\$\$/g)||[]).length&1);br+=(r.match(/\\\[/g)||[]).length-(r.match(/\\\]/g)||[]).length}
+      if(!odd&&br<=0&&t.type!=="space"){safeRaw=raw;safeCnt=cnt}   /* never freeze inside an unclosed $$ / \[ block */
+    }
+    if(safeRaw&&rest.startsWith(safeRaw)){st.raw=base+safeRaw;st.toks=st.toks.concat(ns.slice(0,safeCnt))}
+  }
+  return {toks,skel:(g&&g.skel)||0};
+}
+/*@pure-end*/
+
+const REV={instant:false,minCps:90,tau:140,tauDone:70,word:true,stall:140,maxWait:120,fade:true,fadeMs:260};
+const REDUCED=matchMedia("(prefers-reduced-motion: reduce)");
+const VIRT={on:true,io:null};
+function skelNode(cols){const d=el("div","tskel");d.setAttribute("aria-hidden","true");
+  for(let r=0;r<3;r++){const row=el("div","tsr");for(let c=0;c<Math.min(cols,8);c++)row.append(el("i"));d.append(row)}return d}
+const lexSafe=txt=>{try{return marked.lexer(txt)}catch(e){return [{type:"paragraph",raw:txt,text:txt,tokens:[{type:"text",raw:txt,text:txt}]}]}};
+const liveGuard=s=>{const g=tableGuard(s);return {text:healInline(healBlockMath(g.text)),skel:g.skel}};
+
 class Msg{
   constructor(role,id){
     this.role=role;this.id=id||("m"+Math.random().toString(36).slice(2,9));this.raw="";this.shown="";this.pending="";this.done=false;this.fin=false;
-    this.raf=0;this.last=0;this.dirty=false;this.blocks=[];this.tailEl=null;
-    this.root=el("section","msg "+role);this.root.dataset.id=this.id;this.content=el("div","content");this.root.append(this.content);$("#chat").append(this.root);
+    this.raf=0;this.last=0;this.dirty=false;this.blocks=[];this.tailEl=null;this.skelEl=null;this.skelN=0;
+    this.stRaw="";this.stToks=[];this.credit=0;this.t0=0;this.pushAt=0;this.unm=false;this.cr=false;
+    this.root=el("section","msg "+role);this.root.dataset.id=this.id;this.root._m=this;
+    this.content=el("div","content");this.root.append(this.content);$("#chat").append(this.root);
+    if(VIRT.io)VIRT.io.observe(this.root);
   }
-  reset(){if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.blocks.forEach(b=>dispose(b.node));this.setTail(null);this.content.innerHTML="";this.blocks=[];
-    this.raw=this.shown=this.pending="";this.done=false;this.fin=false;this.dirty=false;const a=$(".mactions",this.root);if(a)a.remove()}
-  push(t){this.raw+=t;this.pending+=t;this.kick()}
+  reset(){
+    if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.blocks.forEach(b=>dispose(b.node));this.setTail(null);this.setSkel(0);
+    this.content.innerHTML="";this.content.style.minHeight="";this.root.classList.remove("unmounted");
+    this.blocks=[];this.raw=this.shown=this.pending="";this.done=false;this.fin=false;this.dirty=false;
+    this.stRaw="";this.stToks=[];this.credit=0;this.t0=0;this.unm=false;this.cr=false;
+    const a=$(".mactions",this.root);if(a)a.remove();
+  }
+  push(t){
+    t=String(t);
+    if(this.cr&&t[0]==="\n")t=t.slice(1);               /* \r | \n split across two chunks */
+    this.cr=t.endsWith("\r");t=t.replace(/\r\n?/g,"\n");
+    this.raw+=t;this.pending+=t;this.pushAt=performance.now();this.kick();
+  }
   end(){this.done=true;this.kick()}
-  setAll(md,quiet){this.raw=this.shown=md;this.pending="";this.done=true;if(this.raf){cancelAnimationFrame(this.raf);this.raf=0}this.render();this.finish(quiet)}
+  resume(){if(this.unm)this.mount();this.done=false;this.fin=false;this.credit=0;this.t0=0;this.root.classList.add("streaming");const a=$(".mactions",this.root);if(a)a.remove()}
+  setAll(md,quiet){md=String(md||"").replace(/\r\n?/g,"\n");this.raw=this.shown=md;this.pending="";this.done=true;if(this.raf){cancelAnimationFrame(this.raf);this.raf=0}this.render();this.finish(quiet)}
   kick(){if(!this.raf)this.raf=requestAnimationFrame(ts=>this.tick(ts))}
   tick(ts){
     this.raf=0;
     if(this.pending){
-      let n=SPEED==="instant"?this.pending.length:Math.max(2,Math.ceil(this.pending.length/10));
-      if(n<this.pending.length){const c=this.pending.charCodeAt(n-1);if(c>=0xD800&&c<=0xDBFF)n++}
-      this.shown+=this.pending.slice(0,n);this.pending=this.pending.slice(n);this.dirty=true;}
+      /* time-based reveal: exponential catch-up on the backlog (frame-rate independent) with a floor speed, snapped to word ends */
+      const dt=this.t0?Math.min(120,Math.max(1,ts-this.t0)):16;this.t0=ts;
+      const back=this.pending.length;let n;
+      if(REV.instant)n=back;
+      else{
+        this.credit=Math.min(back+8,this.credit+Math.max(REV.minCps*dt/1000,back*(1-Math.exp(-dt/(this.done?REV.tauDone:REV.tau)))));
+        n=Math.min(back,Math.floor(this.credit));
+        if(n>=1){
+          if(REV.word){
+            let m=snapWord(this.pending,n,this.done,ts-this.pushAt>REV.stall);
+            if(m===0&&back>REV.maxWait)m=Math.min(back,24);        /* one endless token must not freeze the view */
+            this.credit=Math.max(-24,this.credit-m);n=m;
+          }else{
+            if(n<back){const c=this.pending.charCodeAt(n-1);if(c>=0xD800&&c<=0xDBFF)n++}
+            this.credit-=n;
+          }
+        }else n=0;
+      }
+      if(n>0){this.shown+=this.pending.slice(0,n);this.pending=this.pending.slice(n);this.dirty=true}
+      if(!this.pending)this.t0=0;
+    }
     if(this.dirty&&(ts-this.last>45||(!this.pending&&this.done))){this.render();this.last=ts;this.dirty=false}
     if(this.pending||this.dirty)this.kick();else if(this.done&&!this.fin)this.finish();
   }
   rerender(){   // theme change: rebuild only theme-sensitive blocks (charts, diagrams) so widgets keep their state
-    if(this.role==="user"||!this.shown)return;
+    if(this.role==="user"||!this.shown||this.unm)return;
     this.blocks.forEach((b,i)=>{if(b.node.querySelector("[data-ts]")){const n=renderToken(b.tok);dispose(b.node);b.node.replaceWith(n);this.blocks[i]={raw:b.raw,tok:b.tok,node:n}}});
   }
   setTail(n){if(this.tailEl){dispose(this.tailEl);this.tailEl.remove()}this.tailEl=n;if(n){this.content.append(n);const t=$(".term",n);if(t)t.scrollTop=t.scrollHeight}}
+  setSkel(n){
+    if(!n){if(this.skelEl){this.skelEl.remove();this.skelEl=null;this.skelN=0}return}
+    if(this.skelEl&&this.skelN===n)return;
+    if(this.skelEl)this.skelEl.remove();
+    this.skelEl=skelNode(n);this.skelN=n;this.content.insertBefore(this.skelEl,this.tailEl);
+  }
   render(){
-    const near=nearBottom();
+    if(this.unm)return;
     let {head,tail}=splitOpenFence(this.shown);
     if(this.done&&tail){const f=/^ {0,3}(`{3,}|~{3,})/.exec(tail)[1];head=this.shown+"\n"+f;tail=""}
-    let toks;try{toks=marked.lexer(head).filter(t=>t.type!=="space")}catch(e){toks=[{type:"paragraph",raw:head,text:head,tokens:[{type:"text",raw:head,text:head}]}]}
-    const next=[];
+    const live=!this.done&&!tail,st={raw:this.stRaw,toks:this.stToks};
+    const r=lexIncr(st,head,lexSafe,live?liveGuard:null);       /* only the unstable tail is lexed; earlier blocks are frozen */
+    this.stRaw=st.raw;this.stToks=st.toks;
+    const toks=r.toks,next=[],now=performance.now(),fade=REV.fade&&!this.done&&!REDUCED.matches&&this.role==="assistant"&&this.shown.length<40000   /* fade is skipped on huge replies: animating re-created nodes costs more than it gives */;
     toks.forEach((t,i)=>{
       const prev=this.blocks[i];
-      if(prev&&prev.raw===t.raw){next.push(prev);return}
+      if(prev&&(prev.tok===t||prev.raw===t.raw)){next.push(prev);return}
       const node=renderToken(t);
-      if(prev){dispose(prev.node);prev.node.replaceWith(node)}else this.content.insertBefore(node,this.tailEl);
+      if(fade&&t.raw.length<1500){const t0=prev&&prev.node._t0;
+        if(!prev||(t0&&now-t0<REV.fadeMs)){const b=t0||now;node._t0=b;node.classList.add("fresh");node.style.animationDelay=(-(now-b))+"ms"}}
+      if(prev){dispose(prev.node);prev.node.replaceWith(node)}else this.content.insertBefore(node,this.skelEl||this.tailEl);
       next.push({raw:t.raw,tok:t,node});
     });
     this.blocks.slice(toks.length).forEach(b=>{dispose(b.node);b.node.remove()});this.blocks=next;
+    this.setSkel(r.skel);
     if(tail){const nl=tail.indexOf("\n"),first=nl<0?tail:tail.slice(0,nl),p=parseInfo(first.replace(/^\s*[`~]+/,"")),code=nl<0?"":tail.slice(nl+1);
       const w=el("div","blk art-blk");w.append(isLive(p.lang)?build(p.lang,code,p,{live:true}):pendingEl(p.lang,code));this.setTail(w)}
     else this.setTail(null);
     this.root.classList.toggle("streaming",!this.done);
-    if(near)toBottom();
+    if(SC.follow)pin();
   }
   finish(quiet){
     this.fin=true;this.root.classList.remove("streaming");
     if(this.role==="system"||$(".mactions",this.root))return;
     const a=el("div","mactions"),c=el("button","btn","Copy markdown"),s=el("button","btn","Save .md");c.type=s.type="button";
     c.onclick=()=>copyText(this.raw,c);s.onclick=()=>saveText(this.raw,"message.md","text/markdown");a.append(c,s);
-    if(HAS_PY()){const r=el("button","btn","Regenerate"),l=el("button","btn","Read Aloud");r.type=l.type="button";r.onclick=()=>emitPy("regenerate",{id:this.id});l.onclick=()=>emitPy("read_aloud",{id:this.id});a.append(r,l)}
+    if(HAS_PY()){const r=el("button","btn","Regenerate");r.type="button";r.onclick=()=>emitPy("regenerate",{id:this.id});a.append(r)}
     this.root.append(a);if(!quiet)emitPy("message_done",{id:this.id,markdown:this.raw});
   }
+  /* virtualisation: far off-screen finished messages drop their DOM (raw text is kept) and come back when scrolled near */
+  sticky(){return !!this.root.querySelector("iframe.widget,form,input,textarea,select,details[open]")}
+  unmount(){
+    if(this.unm||!this.fin||this.raf||this.pending||this.sticky())return;
+    const sel=getSelection();if(sel&&!sel.isCollapsed&&this.root.contains(sel.anchorNode))return;
+    const h=this.content.offsetHeight;if(h<120)return;
+    this.blocks.forEach(b=>dispose(b.node));this.setTail(null);this.setSkel(0);this.content.textContent="";this.content.style.minHeight=h+"px";
+    this.blocks=[];this.stRaw="";this.stToks=[];this.unm=true;this.root.classList.add("unmounted");
+  }
+  mount(){if(!this.unm)return;this.unm=false;this.content.style.minHeight="";this.root.classList.remove("unmounted");this.render()}
 }
+function virtInit(){
+  if(!("IntersectionObserver" in window))return;
+  VIRT.io=new IntersectionObserver(es=>{if(!VIRT.on)return;for(const e of es){const m=e.target._m;if(!m)continue;if(e.isIntersecting)m.mount();else m.unmount()}},{rootMargin:"2600px 0px"});
+}
+virtInit();
 
 /* ================= public API ================= */
 const messages=[];let cur=null;
 const byId=id=>messages.find(m=>m.id===id);
-const jump=$("#jump");jump.onclick=()=>scrollTo({top:document.documentElement.scrollHeight,behavior:"smooth"});
-addEventListener("scroll",()=>{jump.hidden=nearBottom(240)},{passive:true});
+const jump=$("#jump");jump.onclick=()=>toBottom();
+addEventListener("scroll",()=>{
+  const y=scrollY;
+  if(!SC.prog){if(y<SC.y-2&&!nearBottom(8))SC.follow=false;else if(nearBottom(40))SC.follow=true}
+  SC.y=y;jump.hidden=nearBottom(240);
+},{passive:true});
+addEventListener("wheel",e=>{if(e.deltaY<0)SC.follow=false},{passive:true});
+addEventListener("touchmove",()=>{if(!nearBottom(40))SC.follow=false},{passive:true});
+addEventListener("keydown",e=>{if(["PageUp","ArrowUp","Home"].includes(e.key)&&!/^(INPUT|TEXTAREA|SELECT)$/.test((e.target&&e.target.tagName)||""))SC.follow=false});
+/* anything that changes the chat height (images, charts, widgets, fonts) re-pins while following, and never moves the view otherwise */
+new ResizeObserver(()=>{if(SC.follow)pin();jump.hidden=nearBottom(240)}).observe($("#chat"));
 function addUser(t,atts=[],id){
   const m=el("section","msg user"),c=el("div","content");id=id||("u"+Math.random().toString(36).slice(2,9));m.dataset.id=id;
   if(atts.length){const row=el("div","atts");atts.forEach(a=>{
@@ -658,33 +965,60 @@ window.rich={
     if(m&&m.role==="assistant")m.reset();else{m=new Msg("assistant",id);messages.push(m)}cur=m;m.render();return m.id},
   push(t){if(!cur)this.begin();cur.push(t)},
   end(){if(cur){cur.end();cur=null}},
-  add(md,role,id){const m=new Msg(role==="system"?"system":"assistant",id);messages.push(m);m.setAll(md,true);if(nearBottom(400))toBottom()},
+  add(md,role,id){const m=new Msg(role==="system"?"system":"assistant",id);messages.push(m);m.setAll(md,true);if(SC.follow||nearBottom(400))toBottom()},
   replace(id,md){const m=byId(id);if(m&&m.setAll){m.reset();m.setAll(md,true)}},
-  remove(id){const i=messages.findIndex(m=>m.id===id);if(i>=0){const m=messages[i];if(m.blocks)m.blocks.forEach(b=>dispose(b.node));m.root.remove();messages.splice(i,1)}},
-  clear(){closeOverlay();messages.forEach(m=>m.blocks&&m.blocks.forEach(b=>dispose(b.node)));$("#chat").innerHTML="";messages.length=0;cur=null},
-  theme:applyTheme,speed(instant){SPEED=instant?"instant":"smooth"},scrollBottom:toBottom,
+  remove(id){const i=messages.findIndex(m=>m.id===id);if(i>=0){const m=messages[i];if(m.blocks)m.blocks.forEach(b=>dispose(b.node));if(VIRT.io&&m.root)VIRT.io.unobserve(m.root);m.root.remove();messages.splice(i,1)}},
+  clear(){closeOverlay();messages.forEach(m=>m.blocks&&m.blocks.forEach(b=>dispose(b.node)));if(VIRT.io)VIRT.io.disconnect();$("#chat").innerHTML="";messages.length=0;cur=null;SC.follow=true},
+  theme:applyTheme,speed(instant){REV.instant=!!instant;SPEED=instant?"instant":"smooth"},scrollBottom:toBottom,
+  resume(id){const m=byId(id);if(!m||!m.resume)return false;if(cur&&cur!==m)cur.end();cur=m;m.resume();return true},
+  reveal(c){c=c||{};if(c.minCps!=null)REV.minCps=+c.minCps;if(c.tau!=null){REV.tau=Math.max(10,+c.tau);REV.tauDone=Math.max(30,REV.tau/2)}
+    if(c.word!=null)REV.word=!!c.word;if(c.fade!=null)REV.fade=!!c.fade;if(c.instant!=null)REV.instant=!!c.instant},
+  virtualize(on){VIRT.on=!!on;if(!VIRT.on)messages.forEach(m=>m.mount&&m.mount());
+    else if(VIRT.io)messages.forEach(m=>{if(m.root){VIRT.io.unobserve(m.root);VIRT.io.observe(m.root)}})},
+  prefetch(names){(names||[]).forEach(n=>{if(n==="worker")workerBoot().catch(()=>{});else loadLib(n).catch(()=>{})})},
   state(){return messages.map(m=>({id:m.id,role:m.role,raw:m.raw,atts:m.atts||[]}))},
   load(list){this.clear();(list||[]).forEach(x=>x.role==="user"?addUser(x.raw,x.atts||[],x.id):this.add(x.raw,x.role,x.id));toBottom()},
   markdown(){return messages.map(m=>(m.role==="user"?"**You:** ":"")+m.raw).join("\n\n---\n\n")},
   resolve(id,ok,value){const p=PEND.get(id);if(!p)return;PEND.delete(id);ok?p.res(value):p.rej(new Error(value))},
   dispatch(name,data){$$("iframe.widget").forEach(f=>f.contentWindow&&f.contentWindow.postMessage({t:"event",name,data},"*"))},
   staticHtml(){
-    closeOverlay();const live=$$("canvas"),clone=document.documentElement.cloneNode(true);
+    closeOverlay();messages.forEach(m=>m.mount&&m.mount());const live=$$("canvas"),clone=document.documentElement.cloneNode(true);
     $$("canvas",clone).forEach((c,i)=>{const img=new Image();img.src=live[i].toDataURL("image/png");img.style.maxWidth="100%";c.replaceWith(img)});
     $$("script,.actions,.mactions,.filter,#jump",clone).forEach(n=>n.remove());
     return "<!doctype html>\n"+clone.outerHTML;
   }
 };
 applyTheme("auto");
+idle(()=>workerBoot().catch(()=>{}),2000);
 </script></body></html>"""
 
 
-def _build_html(assets_dir: Optional[str]) -> str:
+CORE_LIBS = ("marked", "purify")                      # needed immediately; everything else loads on first use
+LIB_GLOBALS = {"marked": "marked", "purify": "DOMPurify", "hljs": "hljs", "chart": "Chart", "mermaid": "mermaid", "katex": "katex"}
+
+
+def _lib_config(root: Optional[Path]) -> dict:
+    def local(fname: str) -> bool:
+        return bool(root and (root / fname).is_file())
+    cfg = {}
+    for name, (url, fname) in LIBS.items():
+        cfg[name] = {"url": url, "local": local(fname), "global": LIB_GLOBALS[name]}
+    for name, (url, fname) in CSS_LIBS.items():
+        cfg[name]["css"] = {"url": url, "local": local(fname)}
+    return cfg
+
+
+def _build_html(assets_dir: Optional[str], *, lazy: bool = True) -> str:
+    """lazy=True (default): only marked + DOMPurify are in the page; hljs/Chart/Mermaid/KaTeX load on first use
+    (from assets_dir via the Python bridge, or from the CDN), so the document stays far below the 2 MB setHtml cap."""
+    import json
     root = Path(assets_dir) if assets_dir else None
 
-    def inline_or_link(table, tag_inline, tag_link):
+    def inline_or_link(table, tag_inline, tag_link, only=None):
         out = []
-        for _, (url, fname) in table.items():
+        for name, (url, fname) in table.items():
+            if only is not None and name not in only:
+                continue
             local = root / fname if root else None
             if local and local.is_file():
                 data = local.read_text(encoding="utf-8", errors="replace")
@@ -693,6 +1027,8 @@ def _build_html(assets_dir: Optional[str]) -> str:
                 out.append(tag_link(url))
         return "\n".join(out)
 
-    libs = inline_or_link(LIBS, lambda d: f"<script>{d}</script>", lambda u: f'<script src="{u}"></script>')
-    css = inline_or_link(CSS_LIBS, lambda d: f"<style>{d}</style>", lambda u: f'<link rel="stylesheet" href="{u}">')
-    return TEMPLATE.replace("__LIBS__", libs).replace("__CSS_LINKS__", css)
+    only = CORE_LIBS if lazy else None
+    libs = inline_or_link(LIBS, lambda d: f"<script>{d}</script>", lambda u: f'<script src="{u}"></script>', only)
+    css = "" if lazy else inline_or_link(CSS_LIBS, lambda d: f"<style>{d}</style>", lambda u: f'<link rel="stylesheet" href="{u}">')
+    cfg = json.dumps(_lib_config(root), ensure_ascii=True).replace("</", "<\\/")
+    return TEMPLATE.replace("__LIBS__", libs).replace("__CSS_LINKS__", css).replace("__LIBCFG__", cfg)

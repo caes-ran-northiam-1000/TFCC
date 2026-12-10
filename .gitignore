@@ -1,8 +1,41 @@
+# Python
 __pycache__/
 *.pyc
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# TFCC specific
 .tfcc/
 *.db
 *.corrupt-*.json
 manifest.corrupt-*.json
 *.tmp
-.venv/
+
+# Build and dist
+build/
+dist/
+*.spec.bak
+*.manifest
+
+# IDEs and OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+Thumbs.db
+
+# Local data
+*.log
+exports/
+aikit_data/conversations/
+notes/

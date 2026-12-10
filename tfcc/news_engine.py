@@ -127,7 +127,7 @@ class SimpleHTMLExtractor(HTMLParser):
 
 
 def _clean_spaces(text: str) -> str:
-    text = html.unescape(text).replace("\xa0", " ").replace("\u200b", "")
+    text = _html.unescape(text).replace("\xa0", " ").replace("\u200b", "")
     text = re.sub(r"[ \t]+", " ", text)
     text = re.sub(r" *\n *", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
@@ -157,6 +157,14 @@ def _normalise_date(value: str) -> str:
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+BOILERPLATE_TERMS = [
+    "advertisement", "ad", "sponsored", "subscribe", "newsletter",
+    "cookie", "privacy policy", "terms of service", "copyright",
+    "all rights reserved", "print", "email", "share", "follow us",
+    "sign in", "sign up", "menu", "search", "home", "contact us"
+]
 
 
 def _is_noise_paragraph(text: str) -> bool:

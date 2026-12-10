@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import citations, config, diffview, exporters, quality
 from . import render as _render
+from . import rama_schema
 from . import summarize, topics
 from .cli import load_source
 from .corpus_tools import to_jsonl
@@ -42,12 +43,21 @@ def open_library(path: str | Path | None = None, cfg: dict | None = None) -> Lib
 
 # -- fetch and clean ---------------------------------------------------------
 
-def fetch_document(source: str, *, cache_dir: str | Path | None = None) -> Document:
+def fetch_document(source: str, *, cache_dir: str | Path | None = None,
+                    attach_rama: bool = True) -> Document:
     """Fetch a URL, file, feed item or folder through the source registry.
 
     Returns the raw Document; call clean_document (or clean_copy) to clean it.
+
+    Args:
+        source: The URL, file path, or other source identifier
+        cache_dir: Optional cache directory for HTTP requests
+        attach_rama: If True, attach Rama schema metadata to the document
     """
-    return load_source(source, Path(cache_dir) if cache_dir else HTTP_CACHE)
+    doc = load_source(source, Path(cache_dir) if cache_dir else HTTP_CACHE)
+    if attach_rama:
+        rama_schema.attach_rama_schema_to_document(doc)
+    return doc
 
 
 _ENVELOPE_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.DOTALL)
@@ -202,19 +212,36 @@ def mark_raw(doc: Document) -> Document:
     return doc
 
 
-def clean_copy(doc: Document, preset: str = "default") -> tuple[Document, str]:
-    """Return (cleaned copy, raw text). The input document is not modified."""
+def clean_copy(doc: Document, preset: str = "default", attach_rama: bool = True) -> tuple[Document, str]:
+    """Return (cleaned copy, raw text). The input document is not modified.
+
+    Args:
+        doc: The Document to clean
+        preset: The cleaning preset to use
+        attach_rama: If True, attach Rama schema metadata to the cleaned document
+    """
     work = copy.deepcopy(doc)
     raw = work.text
     work.extra["raw_text"] = raw
     clean_document(work, preset=preset)
+    if attach_rama:
+        rama_schema.attach_rama_schema_to_document(work)
     return work, raw
 
 
-def clean_in_place(doc: Document, preset: str = "default") -> Document:
-    """Clean a Document and keep its raw text for the diff view. Returns doc."""
+def clean_in_place(doc: Document, preset: str = "default", attach_rama: bool = True) -> Document:
+    """Clean a Document and keep its raw text for the diff view. Returns doc.
+
+    Args:
+        doc: The Document to clean
+        preset: The cleaning preset to use
+        attach_rama: If True, attach Rama schema metadata to the cleaned document
+    """
     mark_raw(doc)
-    return clean_document(doc, preset=preset)
+    clean_document(doc, preset=preset)
+    if attach_rama:
+        rama_schema.attach_rama_schema_to_document(doc)
+    return doc
 
 
 def clean_processor(preset: str = "default"):
@@ -320,3 +347,23 @@ def review_queue(lib: Library, days: int = 30, limit: int = 50) -> list[dict]:
 
 def record_read(lib: Library, doc_id: str) -> None:
     lib.record_read(doc_id)
+
+
+# -- Rama schema export -------------------------------------------------------
+
+def export_rama_schema(doc: Document, path: str | Path, **kwargs) -> Path:
+    """Export a Document as Rama universal base schema JSON.
+
+    Args:
+        doc: The Document to export
+        path: The output file path
+        **kwargs: Additional arguments passed to document_to_rama_schema
+                  (collection, kind, parent_record_id, extensions)
+
+    Returns:
+        The output path
+    """
+    path = Path(path)
+    text = rama_schema.rama_schema_to_json(doc, **kwargs)
+    path.write_text(text, encoding="utf-8")
+    return path

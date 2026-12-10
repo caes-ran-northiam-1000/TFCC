@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import zipfile
 from pathlib import Path
+from typing import Any
 from xml.sax.saxutils import escape
 
 from .model import Document, slugify
+from . import rama_schema
 
 _CONTAINER = """<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -268,3 +270,21 @@ def to_obsidian(docs: list[Document], folder: str | Path) -> Path:
 
 def json_tag(tag: str) -> str:
     return json.dumps(tag)
+
+
+def to_rama_schema(doc: Document, path: str | Path, **kwargs: Any) -> Path:
+    """Export a Document as Rama universal base schema JSON.
+
+    Args:
+        doc: The Document to export
+        path: The output file path
+        **kwargs: Additional arguments passed to document_to_rama_schema
+                  (collection, kind, parent_record_id, extensions)
+
+    Returns:
+        The output path
+    """
+    path = Path(path)
+    text = rama_schema.rama_schema_to_json(doc, **kwargs)
+    path.write_text(text, encoding="utf-8")
+    return path
