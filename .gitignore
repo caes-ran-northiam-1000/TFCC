@@ -38,4 +38,5 @@ Thumbs.db
 *.log
 exports/
 aikit_data/conversations/
+aikit_data/secrets.json
 notes/
